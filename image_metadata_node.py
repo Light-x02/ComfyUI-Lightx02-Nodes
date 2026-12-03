@@ -6,8 +6,8 @@ import datetime
 from PIL import Image, PngImagePlugin, ImageSequence, ImageOps
 import numpy as np
 import torch
-from comfy.comfy_types import IO, ComfyNodeABC, InputTypeDict
-from comfy.cli_args import args
+from comfy.comfy_types import ComfyNodeABC
+from nodes import LoadImage
 import folder_paths
 
 # Node to load image with metadata
@@ -25,6 +25,10 @@ class ImageMetadataLoader(ComfyNodeABC):
             return f"Invalid image file: {image}"
         return True
 
+    @classmethod
+    def IS_CHANGED(cls, image):
+        return LoadImage.IS_CHANGED(image)
+
     CATEGORY = "💡Lightx02/utilities"
     RETURN_TYPES = ("IMAGE", "METADATA", "MASK")
     FUNCTION = "load_image_with_metadata"
@@ -32,72 +36,57 @@ class ImageMetadataLoader(ComfyNodeABC):
 
     def load_image_with_metadata(self, image):
         image_path = folder_paths.get_annotated_filepath(image)
-        img = Image.open(image_path)
+        with Image.open(image_path) as img:
+            output_images = []
+            output_masks = []
+            w, h = None, None
 
-        metadata = img.info.copy()
-        output_images = []
-        output_masks = []
-        w, h = None, None
+            excluded_formats = ['MPO']
 
-        excluded_formats = ['MPO']
+            for frame in ImageSequence.Iterator(img):
+                frame = ImageOps.exif_transpose(frame)
+                if not output_images:
+                    metadata = frame.info.copy()
+                    w, h = frame.size
+                if frame.size != (w, h):
+                    continue
 
-        for frame in ImageSequence.Iterator(img):
-            frame = ImageOps.exif_transpose(frame)
-            if frame.mode == 'I':
-                frame = frame.point(lambda x: x * (1 / 255))
-            rgb_frame = frame.convert("RGB")
+                # Older exports used a PNG text field with the same name as the tRNS chunk.
+                if isinstance(frame.info.get("transparency"), str):
+                    del frame.info["transparency"]
+                gray16 = frame.mode.startswith("I;16") or (frame.mode == "I" and img.format == "PNG")
+                if gray16:
+                    samples = np.asarray(frame)
+                    gray = torch.from_numpy(samples.astype(np.float32)).div_(65535)
+                    output_images.append(gray[None, :, :, None].repeat(1, 1, 1, 3))
+                else:
+                    rgb_frame = frame.point(lambda x: x / 255) if frame.mode == "I" else frame
+                    pixels = np.asarray(rgb_frame.convert("RGB"), dtype=np.float32)
+                    output_images.append(torch.from_numpy(pixels).div_(255).unsqueeze(0))
 
-            if len(output_images) == 0:
-                w, h = rgb_frame.size
+                if 'A' in frame.getbands():
+                    mask = np.array(frame.getchannel('A')).astype(np.float32) / 255.0
+                    mask = 1. - torch.from_numpy(mask)
+                elif gray16 and "transparency" in frame.info:
+                    mask = torch.from_numpy((samples == frame.info["transparency"]).astype(np.float32))
+                elif 'transparency' in frame.info:
+                    mask = np.array(frame.convert('RGBA').getchannel('A')).astype(np.float32) / 255.0
+                    mask = 1. - torch.from_numpy(mask)
+                else:
+                    mask = torch.zeros((64,64), dtype=torch.float32, device="cpu")
+                output_masks.append(mask.unsqueeze(0))
 
-            if rgb_frame.size != (w, h):
-                continue
-
-            image_tensor = np.array(rgb_frame).astype(np.float32) / 255.0
-            image_tensor = torch.from_numpy(image_tensor)[None,]
-            output_images.append(image_tensor)
-
-            if 'A' in frame.getbands():
-                mask = np.array(frame.getchannel('A')).astype(np.float32) / 255.0
-                mask = 1. - torch.from_numpy(mask)
-            elif frame.mode == 'P' and 'transparency' in frame.info:
-                mask = np.array(frame.convert('RGBA').getchannel('A')).astype(np.float32) / 255.0
-                mask = 1. - torch.from_numpy(mask)
+            if len(output_images) > 1 and img.format not in excluded_formats:
+                output_image = torch.cat(output_images, dim=0)
+                output_mask = torch.cat(output_masks, dim=0)
             else:
-                mask = torch.zeros((64,64), dtype=torch.float32, device="cpu")
-            output_masks.append(mask.unsqueeze(0))
-
-        if len(output_images) > 1 and img.format not in excluded_formats:
-            output_image = torch.cat(output_images, dim=0)
-            output_mask = torch.cat(output_masks, dim=0)
-        else:
-            output_image = output_images[0]
-            output_mask = output_masks[0]
+                output_image = output_images[0]
+                output_mask = output_masks[0]
 
         return (output_image, metadata, output_mask)
 
 
 # Node to save image with metadata
-class ImageMetadataSaver(ComfyNodeABC):
-    def __init__(self):
-        self.output_dir = folder_paths.get_output_directory()
-        self.type = "output"
-        self.prefix_append = ""
-        self.compress_level = 4
-
-    @classmethod
-    def INPUT_TYPES(s):
-        return {
-            "required": {
-                "images": ("IMAGE", {"tooltip": "The images to save."}),
-                "filename_prefix": ("STRING", {"default": "ComfyUI", "tooltip": "The prefix for the file to save. Use %date:yyyy-MM-dd% or %time:HH-mm-ss% for dynamic values."}),
-                "subdirectory_name": ("STRING", {"default": "", "tooltip": "Optional subdirectory. Use %date:yyyy-MM-dd% for dynamic dates."})
-            },
-            "optional": {
-                "metadata": ("METADATA", {})
-            }
-        }
-
 class ImageMetadataSaver(ComfyNodeABC):
     def __init__(self):
         self.output_dir = folder_paths.get_output_directory()
@@ -124,7 +113,7 @@ class ImageMetadataSaver(ComfyNodeABC):
     CATEGORY = "💡Lightx02/utilities"
     DESCRIPTION = "Saves images with metadata intact."
 
-    def save_images(self, images, metadata={}, filename_prefix="ComfyUI", subdirectory_name=""):
+    def save_images(self, images, metadata=None, filename_prefix="ComfyUI", subdirectory_name=""):
         if metadata is None:
             metadata = {}
 
@@ -150,33 +139,32 @@ class ImageMetadataSaver(ComfyNodeABC):
             if key != "%datetime:full%":
                 subdirectory_name = subdirectory_name.replace(key, value)
 
-        filename_prefix += self.prefix_append
-        if subdirectory_name:
-            full_output_folder = os.path.join(self.output_dir, subdirectory_name)
-        else:
-            full_output_folder = self.output_dir
-
-        os.makedirs(full_output_folder, exist_ok=True)
-
-        full_output_folder, filename, counter, subfolder, filename_prefix = folder_paths.get_save_image_path(
-            filename_prefix, full_output_folder, images[0].shape[1], images[0].shape[0]
+        prefix = os.path.join(subdirectory_name, filename_prefix + self.prefix_append)
+        full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
+            prefix, self.output_dir, images.shape[2], images.shape[1]
         )
+        pnginfo = PngImagePlugin.PngInfo()
+        native = {}
+        for key, value in metadata.items():
+            if key in ("icc_profile", "exif") and isinstance(value, bytes):
+                native[key] = value
+            elif isinstance(value, str):
+                pnginfo.add_text(key, value)
+            elif not isinstance(value, bytes):
+                pnginfo.add_text(key, json.dumps(value))
+
         results = []
         for (batch_number, image) in enumerate(images):
             i = 255. * image.cpu().numpy()
             img = Image.fromarray(np.clip(i, 0, 255).astype(np.uint8))
 
-            pnginfo = PngImagePlugin.PngInfo()
-            for key, value in metadata.items():
-                pnginfo.add_text(key, value if isinstance(value, str) else json.dumps(value))
-
             filename_with_batch_num = filename.replace("%batch_num%", str(batch_number))
             file = f"{filename_with_batch_num}_{counter:05}_.png"
 
-            img.save(os.path.join(full_output_folder, file), pnginfo=pnginfo, compress_level=self.compress_level)
+            img.save(os.path.join(full_output_folder, file), pnginfo=pnginfo, compress_level=self.compress_level, **native)
             results.append({
                 "filename": file,
-                "subfolder": os.path.join(subfolder, subdirectory_name) if subdirectory_name else subfolder,
+                "subfolder": subfolder,
                 "type": self.type
             })
             counter += 1

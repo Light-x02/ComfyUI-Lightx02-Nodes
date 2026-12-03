@@ -1,7 +1,10 @@
 ﻿# ----- SECTION: Imports -----
 import hashlib
 import json
+import logging
+import math
 import os
+from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
 import folder_paths
@@ -11,66 +14,27 @@ import folder_paths
 HASH_PREFIX_LEN = 10
 METADATA_FILENAME = "lora_gallery_metadata.json"
 
-_METADATA_PATH_CACHE: Optional[str] = None
-_METADATA_CACHE: Optional[Dict[str, Any]] = None
-_LORA_INDEX_CACHE: Optional[Dict[str, str]] = None
+@lru_cache(maxsize=1)
+def _read_gallery(path, size, mtime_ns):
+    with open(path, encoding="utf-8") as source:
+        data = json.load(source)
+    return data if isinstance(data, dict) else {}
 
 
-# ----- SECTION: Helpers -----
-def _find_metadata_file() -> Optional[str]:
-    global _METADATA_PATH_CACHE
-    if _METADATA_PATH_CACHE is not None:
-        return _METADATA_PATH_CACHE
-
-    base = getattr(folder_paths, "base_path", None)
-    if not base:
-        _METADATA_PATH_CACHE = None
-        return None
-
-    custom_nodes_dir = os.path.join(base, "custom_nodes")
-    if not os.path.isdir(custom_nodes_dir):
-        _METADATA_PATH_CACHE = None
-        return None
-
-    for root, _dirs, files in os.walk(custom_nodes_dir):
-        if METADATA_FILENAME in files:
-            _METADATA_PATH_CACHE = os.path.join(root, METADATA_FILENAME)
-            return _METADATA_PATH_CACHE
-
-    _METADATA_PATH_CACHE = None
-    return None
-
-
-def _load_metadata() -> Dict[str, Any]:
-    global _METADATA_CACHE
-    if _METADATA_CACHE is not None:
-        return _METADATA_CACHE
-
-    path = _find_metadata_file()
-    if not path or not os.path.exists(path):
-        _METADATA_CACHE = {}
-        return _METADATA_CACHE
-
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            content = f.read().strip()
-        data = json.loads(content) if content else {}
-        _METADATA_CACHE = data if isinstance(data, dict) else {}
-    except Exception:
-        _METADATA_CACHE = {}
-
-    return _METADATA_CACHE
-
-
-def _save_metadata(metadata: Dict[str, Any]) -> None:
-    path = _find_metadata_file()
-    if not path:
-        return
-    try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(metadata, f, indent=4, ensure_ascii=False)
-    except Exception:
-        return
+def _load_metadata():
+    for root in folder_paths.get_folder_paths("custom_nodes"):
+        if not os.path.isdir(root):
+            continue
+        for directory in os.scandir(root):
+            path = os.path.join(directory.path, METADATA_FILENAME)
+            if not os.path.isfile(path):
+                continue
+            try:
+                info = os.stat(path)
+                return _read_gallery(path, info.st_size, info.st_mtime_ns)
+            except (OSError, ValueError):
+                continue
+    return {}
 
 
 def _strip_ext(name: str) -> str:
@@ -82,43 +46,24 @@ def _strip_ext(name: str) -> str:
     return base_no_ext.strip()
 
 
-def _format_strength(v: Any) -> str:
+def _format_strength(v: Any) -> Optional[str]:
     try:
         x = float(v)
-    except Exception:
-        x = 1.0
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if not math.isfinite(x):
+        return None
     s = f"{x:.6f}".rstrip("0").rstrip(".")
     return s if s else "0"
 
 
-def calculate_sha256_prefix(filepath: str) -> Optional[str]:
-    if not os.path.exists(filepath):
-        return None
-    sha256_hash = hashlib.sha256()
-    with open(filepath, "rb") as f:
-        for chunk in iter(lambda: f.read(4096), b""):
-            sha256_hash.update(chunk)
-    return sha256_hash.hexdigest()[:HASH_PREFIX_LEN]
-
-
-def _build_lora_index() -> Dict[str, str]:
-    global _LORA_INDEX_CACHE
-    if _LORA_INDEX_CACHE is not None:
-        return _LORA_INDEX_CACHE
-
-    idx: Dict[str, str] = {}
-    try:
-        files = folder_paths.get_filename_list("loras")
-    except Exception:
-        files = []
-
-    for fn in files:
-        base = _strip_ext(fn).lower()
-        if base and base not in idx:
-            idx[base] = fn
-
-    _LORA_INDEX_CACHE = idx
-    return _LORA_INDEX_CACHE
+@lru_cache(maxsize=256)
+def _file_hash(path, size, mtime_ns):
+    with open(path, "rb") as source:
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+        return digest.hexdigest()[:HASH_PREFIX_LEN].upper()
 
 
 def _resolve_lora_filename(lora_name: str) -> Optional[str]:
@@ -133,12 +78,8 @@ def _resolve_lora_filename(lora_name: str) -> Optional[str]:
     if not base:
         return None
 
-    idx = _build_lora_index()
-    mapped = idx.get(base)
-    if mapped:
-        return mapped
-
-    return None
+    return next((fn for fn in folder_paths.get_filename_list("loras")
+                 if _strip_ext(fn).lower() == base), None)
 
 
 def _hash_from_metadata_entry(entry: Any) -> str:
@@ -153,56 +94,19 @@ def _hash_from_metadata_entry(entry: Any) -> str:
     return hs.upper()
 
 
-def _lookup_hash(metadata: Dict[str, Any], lora_name: str) -> str:
-    if not isinstance(metadata, dict) or not lora_name:
-        return ""
-
-    candidates: List[str] = []
-    candidates.append(lora_name)
-    candidates.append(_strip_ext(lora_name))
-
+def _get_or_compute_hash(lora_name):
     resolved = _resolve_lora_filename(lora_name)
     if resolved:
-        candidates.append(resolved)
-        candidates.append(_strip_ext(resolved))
-
-    for key in candidates:
-        entry = metadata.get(key)
-        h = _hash_from_metadata_entry(entry)
-        if h:
-            return h
-
-    return ""
-
-
-def _get_or_compute_hash(metadata: Dict[str, Any], lora_name: str) -> str:
-    existing = _lookup_hash(metadata, lora_name)
-    if existing:
-        return existing
-
-    resolved = _resolve_lora_filename(lora_name)
-    if not resolved:
-        return ""
-
-    full_path = folder_paths.get_full_path("loras", resolved)
-    if not full_path:
-        return ""
-
-    computed = calculate_sha256_prefix(full_path)
-    if not computed:
-        return ""
-
-    computed_store = computed
-    computed_out = computed.upper()
-
-    if isinstance(metadata, dict):
-        entry_key = resolved
-        if entry_key not in metadata or not isinstance(metadata.get(entry_key), dict):
-            metadata[entry_key] = {}
-        metadata[entry_key]["hash"] = computed_store
-        _save_metadata(metadata)
-
-    return computed_out
+        path = folder_paths.get_full_path("loras", resolved)
+        if path:
+            try:
+                info = os.stat(path)
+                return _file_hash(path, info.st_size, info.st_mtime_ns)
+            except OSError:
+                pass
+    metadata = _load_metadata()
+    return (_hash_from_metadata_entry(metadata.get(lora_name))
+            or _hash_from_metadata_entry(metadata.get(_strip_ext(lora_name))))
 
 
 def _get_node(prompt: Dict[str, Any], node_id: Any) -> Optional[Dict[str, Any]]:
@@ -256,14 +160,7 @@ def _extract_configs_from_rgthree_node(prompt_node: Dict[str, Any]) -> List[Dict
         if not isinstance(lora_name, str) or not lora_name.strip():
             continue
 
-        strength = value.get("strength", 1.0)
-        result.append(
-            {
-                "on": True,
-                "lora": lora_name.strip(),
-                "strength": float(strength) if isinstance(strength, (int, float, str)) else 1.0,
-            }
-        )
+        result.append(value)
 
     return result
 
@@ -337,7 +234,6 @@ class Loraloadertotext:
         if not isinstance(configs, list):
             configs = []
 
-        metadata = _load_metadata()
 
         out_lines: List[str] = []
         for cfg in configs:
@@ -349,12 +245,16 @@ class Loraloadertotext:
             lora_name = cfg.get("lora") or cfg.get("name")
             if not isinstance(lora_name, str) or not lora_name.strip():
                 continue
+            lora_name = lora_name.strip()
 
             strength = _format_strength(cfg.get("strength", 1.0))
+            if strength is None:
+                logging.warning("[Lightx02] Skipping %s with invalid LoRA strength %r", lora_name, cfg.get("strength"))
+                continue
             if strength in {"0", "0.0"}:
                 continue
 
-            h = _get_or_compute_hash(metadata, lora_name) or "UNKNOWN"
+            h = _get_or_compute_hash(lora_name) or "UNKNOWN"
             display_name = _strip_ext(lora_name)
             out_lines.append(f"{display_name}: {h}:{strength},")
 

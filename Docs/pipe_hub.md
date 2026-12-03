@@ -23,7 +23,7 @@ Each **Pipe Hub** includes:
 - A `` button to resynchronize structure and port labels.
 
 When a link is connected to an input (`inX`), a **new pair** is automatically added.\
-Conversely, when an input becomes unused, the extra port disappears.
+Disconnecting a middle channel leaves its position free. Later channels keep their numbers and wires. Only unused trailing pairs disappear, with one spare pair up to channel 30 and at least two pairs visible.
 
 ### 🧤 Automatic Naming
 
@@ -31,7 +31,7 @@ The Pipe Hub **automatically copies the names** of upstream connections.\
 For example:
 
 - If an `IMAGE` output is connected, the input will be renamed `IMAGE`.
-- If multiple links of the same type are added, the names become `IMAGE`, `IMAGE_1`, `IMAGE_2`, etc.
+- If multiple outputs share the same name, the labels become `IMAGE`, `IMAGE_1`, `IMAGE_2`, etc.
 
 ---
 
@@ -56,19 +56,13 @@ The **Fix** button recalculates and synchronizes the entire connected network:
 - Restores input and output names,
 - Updates connected Pipe Hubs upstream and downstream.
 
-### ⚠️ Current Limitation
+A local input overrides the corresponding incoming pipe channel. Disconnect it to use the incoming value again. If neither source supplies a value, that channel returns `None`.
 
-The **Fix** button **does not propagate beyond a Set/Get Node** (see below).\
-In other words:
+## 🔌 Wireless pipes with KJNodes SetNode / GetNode
 
-> If your network contains a `SetNode` and a `GetNode`, you must click **Fix** on **both sides** of this pair to fully refresh the network.
+A KJNodes `GetNode` can read a named `SetNode` in its own graph or in a parent graph. A Set in the main graph can therefore send a Lightx02 pipe to a Get inside a subgraph. To return a pipe from a subgraph to its parent, expose a subgraph output of type `pipe`. If wireless routing should continue in the parent, connect that output to a Set in the parent.
 
----
-
-## 🔌 Compatibility with SetNode / GetNode (rgthree)
-
-The 🔗 Pipe Hub is fully compatible with the\
-[`SetNode`](https://github.com/rgthree/rgthree-comfy) and [`GetNode`](https://github.com/rgthree/rgthree-comfy) nodes from the **rgthree-comfy** project.
+The [Z-Image Turbo test workflow](../workflows/Z-Image_Turbo_Pipe_WiFi.json) includes a wired reference and three working wireless arrangements. It requires KJNodes and local Z-Image Turbo, Qwen 3 4B and VAE weights. Select the corresponding files in the loaders if your model folders use different names.
 
 Thanks to this compatibility:
 
@@ -87,7 +81,7 @@ Thanks to this compatibility:
 - Data flows correctly between A and B through Set/Get.\
 
 
-- When the flow changes, click **Fix** on A **and** on B to refresh all ports.
+- The receiving Hub refreshes its channel labels after a Hub connection changes. **Fix** can also refresh the labels manually.
 
 ---
 
@@ -114,14 +108,13 @@ Thanks to this compatibility:
 | **pipe**          | Main output, sends the complete flow to other Pipe Hubs or nodes |
 | **inN / outN**    | Dynamic port pairs accepting any type                            |
 | **Fix**           | Synchronizes ports and labels across the network                 |
-| **Compatibility** | Reroute, Set/GetNode (rgthree), multi-chains, auto-naming        |
-| **Limitation**    | Fix does not yet automatically traverse Set/GetNodes             |
+| **Compatibility** | Reroute, Set/GetNode (KJNodes), multi-chains, auto-naming        |
 
 ---
 
 ## 🔗 Resources
 
-- rgthree-comfy repository: [https://github.com/rgthree/rgthree-comfy](https://github.com/rgthree/rgthree-comfy)
+- [ComfyUI-KJNodes](https://github.com/kijai/ComfyUI-KJNodes)
 
 ---
 

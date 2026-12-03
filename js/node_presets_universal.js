@@ -1,13 +1,12 @@
 // Developed by Light-x02
 // https://github.com/Light-x02/ComfyUI-Lightx02-Node
 import { app } from "../../scripts/app.js";
+import { selectPreset, requestPresetName, mountPresetDialog } from "./lib/presetDialog.js";
 import { api } from "../../scripts/api.js";
 
 (function () {
     const EXT_NAME = "NodePresets.Context.SingleFilePerNodeType";
     const STORAGE_ROOT = "preset_nodes"; // sous /userdata
-    const LS_CURRENT = "nodepresets.current_by_nodeid"; // nom du preset appliqué (cosmétique)
-
     // -----------------------
     // Utils
     // -----------------------
@@ -54,23 +53,16 @@ import { api } from "../../scripts/api.js";
             }
             node.setDirtyCanvas?.(true, true);
         },
-        getCurrentPresetName(nodeId) {
-            try {
-                return (JSON.parse(localStorage.getItem(LS_CURRENT) || "{}") || {})[nodeId] || null;
-            } catch {
-                return null;
-            }
+        getCurrentPresetName(node) {
+            return node.properties?.lightx02Preset || null;
         },
-        setCurrentPresetName(nodeId, name) {
-            try {
-                const map = JSON.parse(localStorage.getItem(LS_CURRENT) || "{}") || {};
-                if (name) map[nodeId] = name;
-                else delete map[nodeId];
-                localStorage.setItem(LS_CURRENT, JSON.stringify(map));
-            } catch { }
+        setCurrentPresetName(node, name) {
+            node.properties ??= {};
+            if (name) node.properties.lightx02Preset = name;
+            else delete node.properties.lightx02Preset;
         },
         toast(msg) {
-            app.ui?.toast?.(msg) || console.log("[Presets] " + msg);
+            app.extensionManager?.toast?.add({ severity: "info", summary: msg, life: 2200 });
         },
     };
 
@@ -82,12 +74,11 @@ import { api } from "../../scripts/api.js";
             return "UD:" + path;
         },
         read(path) {
-            try {
-                const s = localStorage.getItem(Local.key(path));
-                return s ? JSON.parse(s) : null;
-            } catch {
-                return null;
-            }
+            const raw = localStorage.getItem(Local.key(path));
+            if (raw === null) return null;
+            const file = JSON.parse(raw);
+            if (!Array.isArray(file?.presets)) throw new Error("Invalid preset file");
+            return file;
         },
         write(path, obj) {
             try {
@@ -104,16 +95,12 @@ import { api } from "../../scripts/api.js";
     // -----------------------
     const Server = {
         async read(path) {
-            try {
-                const res = await api.getUserData(path);
-                if (res.status === 200) return await res.json();
-                if (res.status === 404) return null;
-                console.error("read error", res.status, res.statusText);
-                return null;
-            } catch (e) {
-                console.error(e);
-                return null;
-            }
+            const res = await api.getUserData(path);
+            if (res.status === 404) return null;
+            if (!res.ok) throw new Error(`Cannot read presets (HTTP ${res.status})`);
+            const data = await res.json();
+            if (!Array.isArray(data?.presets)) throw new Error("Invalid preset file");
+            return data;
         },
         async write(path, obj) {
             try {
@@ -133,21 +120,13 @@ import { api } from "../../scripts/api.js";
     const Store = {
         async _readFile(nodeType) {
             const path = Utils.filePathFor(nodeType);
-            if (app.storageLocation === "server") return (await Server.read(path)) || null;
+            if (app.storageLocation === "server") return Server.read(path);
             return Local.read(path);
         },
         async _writeFile(nodeType, data) {
             const path = Utils.filePathFor(nodeType);
             if (app.storageLocation === "server") return await Server.write(path, data);
             return Local.write(path, data);
-        },
-
-        async _ensureFile(nodeType) {
-            const cur = (await this._readFile(nodeType)) || null;
-            if (cur && Array.isArray(cur.presets)) return cur;
-            const fresh = { nodeType, version: 1, presets: [] };
-            await this._writeFile(nodeType, fresh);
-            return fresh;
         },
 
         async list(nodeType) {
@@ -157,7 +136,7 @@ import { api } from "../../scripts/api.js";
 
         async save(nodeType, name, values) {
             name = Utils.safeName(name);
-            const file = await this._ensureFile(nodeType);
+            const file = (await this._readFile(nodeType)) ?? { nodeType, version: 1, presets: [] };
             const i = file.presets.findIndex((p) => p.name === name);
             const preset = { name, values };
             if (i >= 0) file.presets[i] = preset;
@@ -195,6 +174,16 @@ import { api } from "../../scripts/api.js";
             return { ok: ok && file.presets.length < before };
         },
     };
+
+    for (const action of ["save", "rename", "del"]) {
+        const modify = Store[action].bind(Store);
+        Store[action] = (nodeType, ...args) => {
+            const commit = () => modify(nodeType, ...args);
+            return navigator.locks
+                ? navigator.locks.request(Utils.filePathFor(nodeType), commit)
+                : commit();
+        };
+    }
 
     // -----------------------
     // Manage Dialog (léger)
@@ -273,14 +262,27 @@ import { api } from "../../scripts/api.js";
                 border: "1px solid #555",
                 borderRadius: "8px",
             });
-            b.addEventListener("click", cb);
+            b.addEventListener("click", () => Promise.resolve(cb()).catch((e) => alert(e.message)));
+            if (["Apply to node", "Save (overwrite)", "Rename…", "Delete", "Export (selected)", "Export (all)"].includes(label)) {
+                b.disabled = true;
+                selectionButtons.push(b);
+            }
             grid.appendChild(b);
             return b;
         };
 
+        const selectionButtons = [];
         let cache = [];
         async function refill() {
-            cache = await Store.list(nodeType);
+            try {
+                cache = await Store.list(nodeType);
+            } catch (e) {
+                select.disabled = true;
+                for (const b of selectionButtons) b.disabled = true;
+                alert(e.message);
+                return;
+            }
+            for (const b of selectionButtons) b.disabled = !cache.length;
             select.innerHTML = "";
             if (!cache.length) {
                 const opt = document.createElement("option");
@@ -299,7 +301,6 @@ import { api } from "../../scripts/api.js";
             }
         }
         refreshBtn.onclick = refill;
-        refill();
 
         mkBtn("Apply to node", async () => {
             const nm = select.value;
@@ -307,7 +308,7 @@ import { api } from "../../scripts/api.js";
             const data = await Store.load(nodeType, nm);
             if (data?.values) {
                 Utils.setNodeValues(node, data.values);
-                Utils.setCurrentPresetName(node.id, nm);
+                Utils.setCurrentPresetName(node, nm);
                 Utils.toast("Preset applied");
             } else alert("Failed to read preset.");
         });
@@ -319,19 +320,19 @@ import { api } from "../../scripts/api.js";
             const res = await Store.save(nodeType, nm, values);
             if (res.ok) {
                 await refill();
-                Utils.setCurrentPresetName(node.id, nm);
+                Utils.setCurrentPresetName(node, nm);
                 Utils.toast("Preset saved");
             } else alert("Save failed");
         });
 
         mkBtn("Save As…", async () => {
-            const nm = prompt("New preset name:");
+            const nm = await requestPresetName("New preset name:");
             if (!nm) return;
             const values = Utils.getNodeValues(node);
             const res = await Store.save(nodeType, nm, values);
             if (res.ok) {
                 await refill();
-                Utils.setCurrentPresetName(node.id, nm);
+                Utils.setCurrentPresetName(node, nm);
                 Utils.toast("Preset saved");
             } else alert("Save failed");
         });
@@ -339,12 +340,12 @@ import { api } from "../../scripts/api.js";
         mkBtn("Rename…", async () => {
             const old = select.value;
             if (!old) return;
-            const neu = prompt("Rename preset:", old);
+            const neu = await requestPresetName("Rename preset:", old);
             if (!neu || neu === old) return;
             const r = await Store.rename(nodeType, old, Utils.safeName(neu));
             if (r.ok) {
                 await refill();
-                Utils.setCurrentPresetName(node.id, neu);
+                Utils.setCurrentPresetName(node, neu);
                 Utils.toast("Preset renamed");
             } else alert("Rename failed");
         });
@@ -356,7 +357,7 @@ import { api } from "../../scripts/api.js";
             const r = await Store.del(nodeType, nm);
             if (r.ok) {
                 await refill();
-                if (Utils.getCurrentPresetName(node.id) === nm) Utils.setCurrentPresetName(node.id, null);
+                if (Utils.getCurrentPresetName(node) === nm) Utils.setCurrentPresetName(node, null);
                 Utils.toast("Preset deleted");
             } else alert("Delete failed");
         });
@@ -403,18 +404,19 @@ import { api } from "../../scripts/api.js";
                     } else if (obj?.name && (obj.values || obj.payload)) {
                         toAdd.push({ name: obj.name, values: obj.values || obj.payload });
                     } else if (obj?.presets && typeof obj.presets === "object") {
-                        const arr = obj.presets[nodeTypeName];
+                        const arr = obj.presets[nodeType];
                         if (Array.isArray(arr)) toAdd.push(...arr);
                     }
                     if (!toAdd.length) return alert("Invalid file");
                     for (const p of toAdd) {
                         if (!p?.name || !(p.values || p.payload)) continue;
-                        await Store.save(nodeType, p.name, p.values || p.payload);
+                        const result = await Store.save(nodeType, p.name, p.values || p.payload);
+                        if (!result.ok) throw new Error("Could not save " + p.name);
                     }
                     await refill();
                     Utils.toast("Presets imported");
                 } catch (e) {
-                    alert("Invalid JSON: " + e.message);
+                    alert("Import failed: " + e.message);
                 }
             };
             inp.click();
@@ -425,14 +427,11 @@ import { api } from "../../scripts/api.js";
         const close = document.createElement("button");
         close.textContent = "Close";
         Object.assign(close.style, { padding: "6px 12px", background: "#444", color: "#fff", border: "1px solid #555", borderRadius: "6px" });
-        close.onclick = () => document.body.removeChild(wrap);
         closeBar.appendChild(close);
         box.appendChild(closeBar);
 
-        wrap.addEventListener("mousedown", (e) => {
-            if (e.target === wrap) document.body.removeChild(wrap);
-        });
-        document.body.appendChild(wrap);
+        mountPresetDialog(wrap, box, title.textContent, close);
+        refill();
     }
 
     // -----------------------
@@ -456,63 +455,58 @@ import { api } from "../../scripts/api.js";
                 submenu.options.push({
                     content: "Save preset…",
                     callback: async () => {
-                        const name = prompt("Preset name:");
+                        const name = await requestPresetName("Preset name:");
                         if (!name) return;
                         const values = Utils.getNodeValues(node);
-                        const res = await Store.save(nodeTypeName, name, values);
+                        let res;
+                        try { res = await Store.save(nodeTypeName, name, values); }
+                        catch (e) { alert(e.message); return; }
                         if (res.ok) {
-                            Utils.setCurrentPresetName(node.id, name);
+                            Utils.setCurrentPresetName(node, name);
                             Utils.toast("Preset saved");
                         } else alert("Save failed");
                     },
                 });
 
-                // Load preset…
-                const loadSub = { options: [] };
-                submenu.options.push({ content: "Load preset…", submenu: loadSub });
-                (async () => {
-                    const list = await Store.list(nodeTypeName);
-                    if (!list.length) loadSub.options.push({ content: "No presets", disabled: true });
-                    else
-                        list.forEach((p) => {
-                            loadSub.options.push({
-                                content: p.name,
-                                callback: async () => {
-                                    const data = await Store.load(nodeTypeName, p.name);
-                                    if (data?.values) {
-                                        Utils.setNodeValues(node, data.values);
-                                        Utils.setCurrentPresetName(node.id, p.name);
-                                        Utils.toast(`Loaded "${p.name}"`);
-                                    } else alert("Failed to read preset.");
-                                },
-                            });
-                        });
-                })();
-
-                // Delete preset…
-                const delSub = { options: [] };
-                submenu.options.push({ content: "Delete preset…", submenu: delSub });
-                (async () => {
-                    const list = await Store.list(nodeTypeName);
-                    if (!list.length) delSub.options.push({ content: "No presets", disabled: true });
-                    else
-                        list.forEach((p) => {
-                            delSub.options.push({
-                                content: p.name,
-                                callback: async () => {
-                                    if (!confirm(`Delete "${p.name}" ?`)) return;
-                                    const r = await Store.del(nodeTypeName, p.name);
-                                    if (r.ok) Utils.toast("Preset deleted");
-                                    else alert("Delete failed");
-                                },
-                            });
-                        });
-                })();
+                const useVue = app.ui.settings.getSettingValue("Comfy.VueNodes.Enabled");
+                const actions = [
+                    ["Load preset…", async (name) => {
+                        const preset = await Store.load(nodeTypeName, name);
+                        if (!preset) throw new Error("Preset no longer exists");
+                        Utils.setNodeValues(node, preset.values);
+                        Utils.setCurrentPresetName(node, name);
+                    }],
+                    ["Delete preset…", async (name) => {
+                        if (!confirm(`Delete "${name}"?`)) return;
+                        const result = await Store.del(nodeTypeName, name);
+                        if (!result.ok) throw new Error("Delete failed");
+                        if (Utils.getCurrentPresetName(node) === name) Utils.setCurrentPresetName(node, null);
+                    }],
+                ];
+                const list = useVue ? null : Store.list(nodeTypeName);
+                for (const [label, apply] of actions) {
+                    if (useVue) {
+                        submenu.options.push({ content: label, callback: async () => {
+                            try {
+                                const presets = await Store.list(nodeTypeName);
+                                const name = await selectPreset(presets.map((p) => p.name), label);
+                                if (name) await apply(name);
+                            } catch (e) { alert(e.message); }
+                        } });
+                    } else {
+                        const items = [];
+                        submenu.options.push({ content: label, submenu: { options: items } });
+                        list.then((presets) => {
+                            for (const p of presets) items.push({ content: p.name, callback: () => apply(p.name).catch((e) => alert(e.message)) });
+                            if (!items.length) items.push({ content: "No presets", disabled: true });
+                        }).catch((e) => items.push({ content: e.message, disabled: true }));
+                    }
+                }
 
                 // Manage (dialog)
                 submenu.options.push({ content: "Manage…", callback: () => openManageDialog(node) });
 
-                options.push(null, { content: "Presets", submenu });
+                options.push(null, { content: nodeTypeName === "FluxSettingsPipe" ? "Universal presets" : "Presets", has_submenu: true, submenu });
                 return options;
             };
         },

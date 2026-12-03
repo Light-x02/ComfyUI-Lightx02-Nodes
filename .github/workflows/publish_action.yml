@@ -1,20 +1,73 @@
-name: Publish to Comfy registry
+name: Validate and publish nodes
+
 on:
-  workflow_dispatch:
+  pull_request:
   push:
-    branches:
-      - main
-    paths:
-      - "pyproject.toml"
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
+  validate:
+    name: Python and frontend tests
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.release.outputs.publish }}
+    steps:
+      - name: Check out ComfyUI 0.47.0
+        uses: actions/checkout@v4
+        with:
+          repository: Comfy-Org/ComfyUI
+          ref: 4ff9e8438fef74e5953a852e9ce22b738f0c837a
+          path: ComfyUI
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          path: ComfyUI/custom_nodes/lightx02-nodes
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run frontend regression tests
+        working-directory: ComfyUI/custom_nodes/lightx02-nodes
+        run: node --test tests/test_frontend.mjs
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r ComfyUI/requirements.txt -r ComfyUI/custom_nodes/lightx02-nodes/requirements.txt
+
+      - name: Run node and workflow regression tests
+        working-directory: ComfyUI/custom_nodes/lightx02-nodes
+        run: python -m unittest discover -s tests -v
+
+      - name: Check whether to publish
+        id: release
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        working-directory: ComfyUI/custom_nodes/lightx02-nodes
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]] || [[ "$(git diff --name-only "$BEFORE" "$GITHUB_SHA" -- pyproject.toml)" == "pyproject.toml" ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
   publish-node:
-    name: Publish Custom Node to registry
+    name: Publish to Comfy Registry
+    needs: validate
+    if: needs.validate.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Check out code
-        uses: actions/checkout@v4
-      - name: Publish Custom Node
-        uses: Comfy-Org/publish-node-action@main
+      - uses: Comfy-Org/publish-node-action@d2366e7abb6ab16f3bb03e3520ae25c8cf749bc9
         with:
-          personal_access_token: ${{ secrets.REGISTRY_ACCESS_TOKEN }} ## Add your own personal access token to your Github Repository secrets and reference it here.
+          personal_access_token: ${{ secrets.REGISTRY_ACCESS_TOKEN }}

@@ -8,17 +8,17 @@ If you find this project useful, you can support my work on Ko-fi:
 [https://ko-fi.com/light_x02](https://ko-fi.com/light_x02)
 
 ## Description
-This project provides two complementary nodes for **ComfyUI**, allowing you to load and save images while preserving their metadata intact. These nodes are particularly useful for workflows that require image adjustments, such as **upscaling**, without altering the original metadata.
+These two **ComfyUI** nodes carry generation text, ICC profiles and EXIF metadata through image operations such as upscaling.
 
 ## How It Works
 
 ### Metadata Loading
-The **Image Metadata Loader** node imports an image while extracting its original metadata. It also provides an optional `MASK` output.
+The **Image Metadata Loader** applies EXIF orientation to the pixels and updates the metadata to match. It keeps the tonal range of 16-bit grayscale PNGs in the RGB image tensor. The `MASK` output includes alpha channels and PNG transparency keys.
 
 ### Metadata Saving
-The **Image Metadata Saver** node saves an image with its original, unchanged metadata embedded directly in the generated PNG file.
+The **Image Metadata Saver** writes an 8-bit PNG and embeds the supplied metadata.
 
-By connecting these two nodes through the `METADATA` output/input, you can import a previously generated image with correct metadata, modify it (e.g., using upscaling), and save it while preserving the metadata intact.
+Connect the loader’s `METADATA` output to the saver’s `metadata` input to carry those fields into the export.
 
 ## Features
 - **Supported Formats**: PNG (metadata is directly embedded in the file).  

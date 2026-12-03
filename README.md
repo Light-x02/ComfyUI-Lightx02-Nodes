@@ -48,6 +48,29 @@ Compatible with the extension [ComfyUI-ImageMetadataExtension](https://github.co
 <summary>CHANGELOG</summary>
 
 #### Changelog
+
+##### 1.3.0 · December 3, 2026
+
+**Added**
+
+- 🔗 **Pipe Universal** starts with four channel inputs and three outputs. Connecting input 4 reveals output 4 and input 5. It grows to 50 channels and keeps later wires in place when you disconnect a middle channel.
+- A [Z-Image Turbo example workflow](workflows/Z-Image_Turbo_Pipe_WiFi.json) shows three ways to send a pipe wirelessly with KJNodes Set/Get, including a Set and Get inside a subgraph. A wired branch provides a reference.
+
+**Changed**
+
+- Fixed-size Pipes, Pipe Hub and Pipe Universal can share a bundle. Connecting a local input replaces that channel’s incoming value. Disconnecting it restores the upstream value.
+- Pipe sockets inherit their labels and colors through chained Pipes in Nodes 2.0. An `IMAGE` channel stays blue in the default theme on both sides of the receiving Pipe.
+- Crop Image keeps images and masks on their original device and preserves their precision when rotating. Quarter turns preserve every pixel exactly.
+
+**Fixed**
+
+- Restored channel positions when loading older Pipe Hub workflows with gaps. Disconnecting channel 7 leaves a connected channel 8 in place.
+- Fixed preset rename collisions and prevented an unreadable preset file from being overwritten. Latent settings now report the dimensions used to create the latent.
+- Fixed double rotation on EXIF-oriented photos, lost midtones in 16-bit grayscale PNGs and missing masks in PNGs with a transparent color. Replacing an input image under the same filename now refreshes the loader’s cache.
+- Fixed prompt extraction for workflows with either link format and for plain-text prompts. One invalid LoRA weight no longer hides the remaining selections. Preview Mask can apply a single mask to a batch of images.
+
+##### Earlier updates
+
 - **2025-12-16 — Fixed**: 🧱 Universal Latent Settings (FLUX / SDXL / Z-image): After switching workflows and coming back, the node could generate at **1536×1536** even if another resolution was displayed. The selected resolution is now always applied correctly.
 
 </details>
@@ -274,11 +297,9 @@ In some graphs, the link color stayed stuck with the **default color** when the 
 
 ---
 
-## On/Off without side effects
+## Turning link colors on or off
 
-- A context menu item (right-click anywhere) "**🎨 Enable Link Colors (I/O)**" allows you to toggle the feature.
-- **ON**: the patch attaches to `renderLink` and applies the logic above.
-- **OFF**: the patch detaches and **ComfyUI returns to its original rendering**.
+Use **Lightx02** in the canvas context menu or the **Color links by input and output type** setting. When disabled, link colors follow the renderer’s default behavior.
 
 > The state is saved in `localStorage` (`linkcolors_enabled`) and persists between sessions.
 
@@ -309,11 +330,11 @@ In some graphs, the link color stayed stuck with the **default color** when the 
 **Version**: 1.1.0
 
 #### Description
-Two complementary nodes for **ComfyUI** to **load** and **save** images while preserving **metadata**. Ideal for workflows like **upscaling** without altering original metadata.
+Use these nodes to carry generation text, ICC profiles and EXIF metadata through image operations such as upscaling.
 
 #### How It Works
-- **Image Metadata Loader** imports an image and extracts its metadata. Optional `MASK` output.
-- **Image Metadata Saver** saves an image with original, unchanged metadata embedded in the PNG.
+- **Image Metadata Loader** applies EXIF orientation once, preserves 16-bit grayscale values in the image tensor and exposes alpha or PNG color-key transparency through its `MASK` output.
+- **Image Metadata Saver** writes an 8-bit PNG with the supplied metadata.
 
 Connect the loader’s `METADATA` output to the saver’s `METADATA` input to preserve metadata across transformations.
 
@@ -388,7 +409,7 @@ Issues/PRs welcome:
 - Crop from all 4 sides: `crop_top`, `crop_bottom`, `crop_left`, `crop_right`  
 - Values are given directly in **pixels**  
 - Supports images and masks  
-- Optional **rotation** with automatic white fill (255 for masks)  
+- Clockwise **rotation** preserves the image and mask dtype and device, with white fill (1 for normalized masks)
 - No automatic resizing → output keeps the exact cropped size  
 
 #### Parameters
@@ -423,14 +444,14 @@ Output will be **1248×832**.
 ---
 
 <details>
-<summary>🔗 Pipe 5 -30 CH Any</summary>
+<summary>🔗 Pipe 5–40 CH Any</summary>
 
-### 🔗 Pipe 5 -30 CH Any
+### 🔗 Pipe 5–40 CH Any
 
-![Pipe 5 -30 CH Any](assets/43876789.png)
+![Pipe 5–40 CH Any](assets/43876789.png)
 
 #### Description
-These four **Pipe** nodes are designed to carry and propagate **any type of data** through a workflow using a single, clean connection.
+These five **Pipe** nodes are designed to carry and propagate **any type of data** through a workflow using a single, clean connection.
 
 They are ideal for keeping graphs readable by grouping multiple signals into one structure, then forwarding everything downstream via the **`pipe` output**.
 
@@ -443,13 +464,14 @@ They are also **compatible with Subgraphs**, making them useful for modular work
 - **Pipe 10 CH Any**
 - **Pipe 20 CH Any**
 - **Pipe 30 CH Any**
+- **Pipe 40 CH Any**
 
 ---
 
 #### How It Works
 - Each node provides:
   - one main **`pipe`** input and output (to propagate the bundle),
-  - multiple **`any`** channels (5 / 10 / 20 / 30) to carry any data type (`IMAGE`, `LATENT`, `MODEL`, `VAE`, `MASK`, `CONDITIONING`, etc.).
+  - multiple **`any`** channels (5 / 10 / 20 / 30 / 40) to carry any data type (`IMAGE`, `LATENT`, `MODEL`, `VAE`, `MASK`, `CONDITIONING`, etc.).
 - You can:
   - inject data into any channel,
   - forward everything through **`pipe`**,
@@ -461,6 +483,21 @@ They are also **compatible with Subgraphs**, making them useful for modular work
 - Cleaner workflows: fewer long cables crossing the graph.
 - Easier modularity: bundle data once, reuse it anywhere.
 - Subgraph-friendly: pass a single connection in and out of Subgraphs while keeping all signals intact.
+
+</details>
+
+---
+
+<details>
+<summary>🔗 Pipe Universal</summary>
+
+### 🔗 Pipe Universal
+
+#### How It Works
+
+Start with the `pipe_in` and `pipe` sockets plus four channel inputs and three channel outputs. Connect input 4 to reveal output 4 and a spare input 5. The node grows this way up to 50 channels.
+
+An incoming pipe supplies values for its numbered channels. A cable plugged directly into input 7 overrides channel 7. Unplug it to use the incoming value again. Channel 8 and its connections stay in place throughout.
 
 </details>
 
@@ -485,119 +522,19 @@ This allows you to freely connect heterogeneous nodes without worrying about dat
 
 ---
 
-## ⚙️ Functionality
+#### Channels and the Fix Button
 
-Each **Pipe Hub** includes:
+`pipe_in` receives the upstream bundle and `pipe` forwards it. Pipe Hub exposes up to 30 numbered input/output pairs. Disconnecting a middle input leaves its channel available and keeps later connections on their original numbers. Only unused trailing pairs are removed.
 
-- A special input `` (connection from another Pipe Hub),
-- A main output `` (to transmit data to other Pipe Hubs or nodes),
-- Multiple dynamic **input/output pairs** (`in1/out1`, `in2/out2`, etc.),
-- A `` button to resynchronize structure and port labels.
+Names and socket colors refresh automatically when you rewire a Pipe. Use **Fix** to refresh the labels and layout manually.
 
-When a link is connected to an input (`inX`), a **new pair** is automatically added.\
-Conversely, when an input becomes unused, the extra port disappears.
+#### Wireless Pipes and Subgraphs
 
-### 🧤 Automatic Naming
+Use a KJNodes **Set** to name a pipe and a **Get** to receive it in the same graph or inside a subgraph. You can also pass a pipe through a subgraph input and use Set/Get entirely inside that subgraph. To send a pipe back to the parent graph, expose a subgraph output of type `pipe`.
 
-The Pipe Hub **automatically copies the names** of upstream connections.\
-For example:
+The Z-Image Turbo example requires KJNodes, the Z-Image Turbo model, Qwen3 4B and a compatible VAE. Select your installed files in the three loaders before running it.
 
-- If an `IMAGE` output is connected, the input will be renamed `IMAGE`.
-- If multiple links of the same type are added, the names become `IMAGE`, `IMAGE_1`, `IMAGE_2`, etc.
-
----
-
-## 🔁 Serial Usage
-
-Pipe Hubs can be **chained in series**:
-
-```
-[Pipe Hub 1] → [Pipe Hub 2] → [Pipe Hub 3]
-```
-
-Each hub inherits names and types from the previous one, allowing data signals to flow seamlessly through an entire network.\
-You can even **insert new links anywhere** in the chain — downstream Pipe Hubs will update automatically.
-
----
-
-## 🧱 The “Fix” Button
-
-The **Fix** button recalculates and synchronizes the entire connected network:
-
-- Fixes missing or extra ports,
-- Restores input and output names,
-- Updates connected Pipe Hubs upstream and downstream.
-
-### ⚠️ Current Limitation
-
-The **Fix** button **does not propagate beyond a Set/Get Node** (see below).\
-In other words:
-
-> If your network contains a `SetNode` and a `GetNode`, you must click **Fix** on **both sides** of this pair to fully refresh the network.
-
----
-
-## 🔌 Compatibility with SetNode / GetNode (rgthree)
-
-The 🔗 Pipe Hub is fully compatible with the\
-[`SetNode`](https://github.com/rgthree/rgthree-comfy) and [`GetNode`](https://github.com/rgthree/rgthree-comfy) nodes from the **rgthree-comfy** project.
-
-Thanks to this compatibility:
-
-- You can **store** a pipe using `SetNode` under a name (e.g., `pipe`),
-- Then **retrieve** it later in the workflow using `GetNode`,
-- While keeping the full structure and naming of the Pipe Hub intact.
-
----
-
-## 🔄 Example Flow
-
-```
-[Pipe Hub A] → [SetNode (pipe)] → [GetNode (pipe)] → [Pipe Hub B]
-```
-
-- Data flows correctly between A and B through Set/Get.\
-
-
-- When the flow changes, click **Fix** on A **and** on B to refresh all ports.
-
----
-
-## 🧠 Usage Tips
-
-- The Pipe Hub supports up to **30 input/output pairs** per node.\
-
-
-- You can insert intermediate nodes (`Reroute`, `ControlNet`, etc.) without breaking the chain.\
-
-
-- Use **Fix** after moving or deleting pipes to keep the network clean.\
-
-
-- Avoid connecting multiple Pipe Hubs to the same `SetNode` key — this may cause naming conflicts.
-
----
-
-## 🧩 Summary
-
-| Function          | Description                                                      |
-| ----------------- | ---------------------------------------------------------------- |
-| **pipe\_in**      | Main input, receives a flow from another Pipe Hub                |
-| **pipe**          | Main output, sends the complete flow to other Pipe Hubs or nodes |
-| **inN / outN**    | Dynamic port pairs accepting any type                            |
-| **Fix**           | Synchronizes ports and labels across the network                 |
-| **Compatibility** | Reroute, Set/GetNode (rgthree), multi-chains, auto-naming        |
-| **Limitation**    | Fix does not yet automatically traverse Set/GetNodes             |
-
----
-
-## 🔗 Resources
-
-- rgthree-comfy repository: [https://github.com/rgthree/rgthree-comfy](https://github.com/rgthree/rgthree-comfy)
-
----
-
-
+[Example workflow](workflows/Z-Image_Turbo_Pipe_WiFi.json) · [Pipe Hub guide](Docs/pipe_hub.md) · [ComfyUI-KJNodes](https://github.com/kijai/ComfyUI-KJNodes)
 
 </details>
 

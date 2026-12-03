@@ -1,7 +1,4 @@
 ﻿import torch
-from torchvision import transforms as T
-import comfy.model_management
-import os
 import random
 import string
 import folder_paths
@@ -33,8 +30,6 @@ class PreviewMask(SaveImage):
     CATEGORY = "💡Lightx02/utilities"
 
     def execute(self, invert_mask, Preview, image, mask, filename_prefix="ComfyUI", prompt=None, extra_pnginfo=None):
-        device = comfy.model_management.get_torch_device()
-
         if not isinstance(image, torch.Tensor) or image is None:
             return {"ui": {"images": []}}
 
@@ -47,10 +42,9 @@ class PreviewMask(SaveImage):
         if mask.numel() == 0 or mask.dim() not in (2, 3):
             return {"ui": {"images": []}}
 
-        image = image.permute([0, 3, 1, 2])
-        image = image.permute([0, 2, 3, 1])
-        foreground = image[:, :, :, :3] if image.shape[3] == 4 else image
-        foreground = foreground.to(device)
+        foreground = image[..., :3]
+        if Preview == "image":
+            return self.save_images(foreground, filename_prefix, prompt, extra_pnginfo)
 
         if mask.dtype == torch.uint8:
             mask = mask.float() / 255.0
@@ -64,7 +58,7 @@ class PreviewMask(SaveImage):
         if mask.dim() == 2:
             mask = mask.unsqueeze(0)
 
-        mask = mask.to(device)
+        mask = mask.to(foreground)
 
         target_height, target_width = foreground.shape[1], foreground.shape[2]
         mask_height, mask_width = mask.shape[1], mask.shape[2]
@@ -88,13 +82,12 @@ class PreviewMask(SaveImage):
         if invert_mask:
             mask = 1.0 - mask
 
-        if Preview == "image":
-            preview = foreground
-        elif Preview == "mask":
+        if Preview == "mask":
             preview = mask.unsqueeze(-1).expand(-1, -1, -1, 3)
         elif Preview == "none":
             alpha = mask.unsqueeze(-1)
-            preview = torch.cat((foreground, alpha), dim=-1)
+            batch = torch.broadcast_shapes(foreground.shape[:1], alpha.shape[:1])[0]
+            preview = torch.cat((foreground.expand(batch, -1, -1, -1), alpha.expand(batch, -1, -1, -1)), dim=-1)
         else:
             alpha = mask.unsqueeze(-1).expand(-1, -1, -1, 3)
             color_map = {
@@ -106,12 +99,8 @@ class PreviewMask(SaveImage):
                 "Blue": [0, 0, 1],
             }
             background_color_rgb = color_map.get(Preview, [0, 0, 0])
-            background = torch.tensor(background_color_rgb, device=device).view(1, 1, 1, 3).repeat(
-                foreground.shape[0], foreground.shape[1], foreground.shape[2], 1
-            )
+            background = foreground.new_tensor(background_color_rgb)
             preview = foreground * alpha + background * (1 - alpha)
-
-        preview = preview.to(device)
 
         return self.save_images(preview, filename_prefix, prompt, extra_pnginfo)
 

@@ -6,6 +6,8 @@ import { app } from "/scripts/app.js";
 
 (function () {
     const HUB_CLASS = "PipeHub";
+    const UNIVERSAL_CLASS = "Lightx02PipeUniversal";
+    const fixedPipe = /^Pipe_(5|10|20|30|40)CH_Any$/;
     const TITLE = "🔗 Pipe Hub";
     const MAX = 30;
 
@@ -16,11 +18,12 @@ import { app } from "/scripts/app.js";
 
     // -------- utils ports
     const findIn = (n, name) => (n.inputs || []).findIndex((s) => s.name === name);
-    const findOut = (n, name) => (n.outputs || []).findIndex((s) => s.name === name);
 
-    const isHub = (n) => n && n.comfyClass === HUB_CLASS;
-    const looks1in1out = (n) => n && (n.inputs?.length || 0) === 1 && (n.outputs?.length || 0) === 1;
-    const isPassThrough = (n) => n && !isHub(n) && (looks1in1out(n) || PASS_THROUGH_CLASSES.has(n.comfyClass));
+    const isHub = (n) => n && (n.comfyClass === HUB_CLASS || n.comfyClass === UNIVERSAL_CLASS);
+    const isFixed = (n) => fixedPipe.test(n?.comfyClass ?? n?.type);
+    const isPipe = (n) => isHub(n) || isFixed(n);
+    let dotStyles;
+    const isPassThrough = (n) => PASS_THROUGH_CLASSES.has(n?.comfyClass) || PASS_THROUGH_CLASSES.has(n?.type);
 
     // -------- détection robuste Set/Get
     function normKey(v) {
@@ -48,23 +51,17 @@ import { app } from "/scripts/app.js";
     }
     function isLikelySetNode(n) {
         // un Set a au moins 1 input, 0 ou N outputs; clé présente
-        return n && (n.inputs?.length || 0) >= 1 && keyOf(n) != null;
+        return n && [n.type, n.comfyClass].includes("SetNode") && keyOf(n) != null;
     }
     function isLikelyGetNode(n) {
         // un Get a 0 input, >=1 outputs; clé présente
-        return n && (n.inputs?.length || 0) === 0 && (n.outputs?.length || 0) >= 1 && keyOf(n) != null;
+        return n && [n.type, n.comfyClass].includes("GetNode") && keyOf(n) != null;
     }
     function findAllSetsByKey(graph, key) {
         const out = [];
         (graph?._nodes || graph.nodes || []).forEach((n) => { if (isLikelySetNode(n) && keyOf(n) === key) out.push(n); });
         return out;
     }
-    function findAllGetsByKey(graph, key) {
-        const out = [];
-        (graph?._nodes || graph.nodes || []).forEach((n) => { if (isLikelyGetNode(n) && keyOf(n) === key) out.push(n); });
-        return out;
-    }
-
     // -------- remonter l’origine réelle d’un link (Get→Set→source, reroute, etc.)
     function ultimateOriginOut(graph, linkId) {
         let L = graph?.links?.[linkId];
@@ -72,16 +69,15 @@ import { app } from "/scripts/app.js";
         let node = graph.getNodeById(L.origin_id);
         const seen = new Set();
 
-        while (node && !seen.has(node.id)) {
-            seen.add(node.id);
+        while (node && !seen.has(node)) {
+            seen.add(node);
 
             if (isLikelyGetNode(node)) {
-                const k = keyOf(node);
-                const sets = findAllSetsByKey(graph, k);
-                const wiredSet = sets.find((s) => (s.inputs?.[0]?.link != null));
-                if (!wiredSet) break;
-                const inL = wiredSet.inputs[0].link;
-                L = graph.links[inL];
+                const setter = node.findSetter ? node.findSetter(graph) : findAllSetsByKey(graph, keyOf(node))[0];
+                const inputLink = setter?.inputs?.[0]?.link;
+                if (inputLink == null) return null;
+                graph = setter.graph || graph;
+                L = graph.links[inputLink];
                 if (!L) break;
                 node = graph.getNodeById(L.origin_id);
                 continue;
@@ -107,445 +103,224 @@ import { app } from "/scripts/app.js";
     // -------- hub amont direct (via pipe_in)
     function upstreamHub(node) {
         const g = node.graph; if (!g) return null;
-        const i = findIn(node, "pipe_in"); if (i < 0) return null;
+        const i = findIn(node, isFixed(node) ? "pipe" : "pipe_in"); if (i < 0) return null;
         const s = node.inputs[i]; if (!s || s.link == null) return null;
         const u = ultimateOriginOut(g, s.link);
         if (!u) return null;
-        const src = g.getNodeById(u.link.origin_id);
-        return isHub(src) ? src : null;
-    }
-
-    // -------- suivre EXHAUSTIVEMENT les sorties d’un link jusqu’aux hubs (multi-liens + Set/Get)
-    function followToHubsFromLink(graph, startLinkId, accHubs, seenNodes, seenLinks) {
-        const L0 = graph?.links?.[startLinkId];
-        if (!L0) return;
-
-        const localSeenN = seenNodes || new Set();
-        const localSeenL = seenLinks || new Set();
-        if (localSeenL.has(startLinkId)) return;
-        localSeenL.add(startLinkId);
-
-        const tgt = graph.getNodeById(L0.target_id);
-        if (!tgt || localSeenN.has(tgt.id)) return;
-        localSeenN.add(tgt.id);
-
-        if (isHub(tgt)) { accHubs.push(tgt); return; }
-
-        if (isPassThrough(tgt)) {
-            const out0 = tgt.outputs?.[0];
-            (out0?.links || []).forEach((lid) => followToHubsFromLink(graph, lid, accHubs, localSeenN, localSeenL));
-            return;
-        }
-
-        if (isLikelySetNode(tgt)) {
-            const k = keyOf(tgt);
-            const gets = findAllGetsByKey(graph, k);
-            for (const gNode of gets) {
-                const go = gNode.outputs?.[0];
-                (go?.links || []).forEach((lid) => followToHubsFromLink(graph, lid, accHubs, localSeenN, localSeenL));
-            }
-            return;
-        }
-        // sinon: stop
-    }
-
-    function immediateDownstreamHubs(node) {
-        const g = node.graph; if (!g) return [];
-        const o = findOut(node, "pipe"); if (o < 0) return [];
-        const out = node.outputs[o]; if (!out) return [];
-        const acc = [];
-        const seenN = new Set(), seenL = new Set();
-        (out.links || []).forEach((lid) => followToHubsFromLink(g, lid, acc, seenN, seenL));
-        // unique
-        const uniq = []; const seenIds = new Set();
-        for (const h of acc) if (!seenIds.has(h.id)) { seenIds.add(h.id); uniq.push(h); }
-        return uniq;
+        if (u.out?.name !== "pipe") return null;
+        if (isPipe(u.node)) return u.node;
+        return null;
     }
 
     // -------- usage / meta / labels
     function usageLevel(node) {
         let used = 0;
-        for (let k = 1; k <= MAX; k++) {
-            const ii = findIn(node, `in${k}`), io = findOut(node, `out${k}`);
-            if (ii < 0 || io < 0) break;
-            const inUsed = node.inputs[ii]?.link != null;
-            const outUsed = (node.outputs[io]?.links?.length || 0) > 0;
-            if (inUsed || outUsed) used = k;
+        for (const slot of node.inputs) {
+            if (slot.link != null && /^in\d+$/.test(slot.name)) used = Math.max(used, Number(slot.name.slice(2)));
+        }
+        for (const slot of node.outputs) {
+            if (slot.links?.length && /^out\d+$/.test(slot.name)) used = Math.max(used, Number(slot.name.slice(3)));
         }
         return used;
     }
     function metaLevel(node) {
         let lvl = 0;
         const meta = node.__pairMeta || {};
-        for (let k = 1; k <= MAX; k++) if (meta[k] && (meta[k].label || meta[k].type)) lvl = k;
+        for (const k of Object.keys(meta)) if (meta[k].label || meta[k].type) lvl = Math.max(lvl, Number(k));
         return lvl;
     }
     const advertisedLevel = (n) => Math.max(usageLevel(n), metaLevel(n));
-    const upstreamAdvertisedLvl = (n) => { const up = upstreamHub(n); return up ? advertisedLevel(up) : 0; };
-    const isPipeInConnected = (n) => { const i = findIn(n, "pipe_in"); return i >= 0 && n.inputs[i]?.link != null; };
 
     function setSlotUILabel(slot, label) { slot.label = label; slot._display_name = label; }
     function resetSlotUILabel(slot) { slot.label = null; delete slot._display_name; }
-    function isPairFree(node, idx) {
-        const ii = findIn(node, `in${idx}`), io = findOut(node, `out${idx}`);
-        if (ii < 0 || io < 0) return true;
-        const inFree = node.inputs[ii]?.link == null;
-        const outFree = (node.outputs[io]?.links?.length || 0) === 0;
-        return inFree && outFree;
-    }
-    function resetPairLabels(node, idx) {
-        const ii = findIn(node, `in${idx}`), io = findOut(node, `out${idx}`);
-        if (ii >= 0) resetSlotUILabel(node.inputs[ii]);
-        if (io >= 0) resetSlotUILabel(node.outputs[io]);
-        if (node.__pairMeta) delete node.__pairMeta[idx];
-    }
-    function getSourceLabel(graph, linkId) {
-        const u = ultimateOriginOut(graph, linkId);
-        if (!u) return null;
-        const label = u.out?.label || u.out?.name || "slot";
-        const type = u.out?.type || u.link?.type || "";
-        return { label, type };
-    }
-    function rememberPairMeta(node, idx, data) {
-        node.__pairMeta = node.__pairMeta || {};
-        node.__pairMeta[idx] = { ...(node.__pairMeta[idx] || {}), ...data };
-    }
-    function dedupeLabels(node) {
-        const count = currentPairCount(node);
-        const seen = Object.create(null);
-        for (let k = 1; k <= count; k++) {
-            const m = node.__pairMeta?.[k];
-            const base = (m?.label || m?.type || "").toString().trim();
-            const ii = findIn(node, `in${k}`), io = findOut(node, `out${k}`);
-            if (!base) { if (ii >= 0) resetSlotUILabel(node.inputs[ii]); if (io >= 0) resetSlotUILabel(node.outputs[io]); continue; }
-            seen[base] = (seen[base] || 0) + 1;
-            const n = seen[base];
-            const disp = n === 1 ? base : `${base}_${n - 1}`;
-            if (ii >= 0) setSlotUILabel(node.inputs[ii], disp);
-            if (io >= 0) setSlotUILabel(node.outputs[io], disp);
-            rememberPairMeta(node, k, { labelDisplay: disp });
+    function sourceMeta(origin, preferType) {
+        if (!origin) return null;
+        const { node, out, link } = origin;
+        if (isPipe(node) && link.origin_slot > 0) {
+            const meta = node.__pairMeta?.[link.origin_slot];
+            return meta && { ...meta, color: link.color || meta.color };
         }
-        node.setDirtyCanvas(true, true);
+        const type = out?.type && out.type !== "*" ? out.type : link.type;
+        const concrete = typeof type === "string" && type !== "*";
+        const label = out?.label || (preferType && concrete ? type : out?.name);
+        return { label, type: concrete ? type : null, color: link.color };
     }
-    function applyPairLabels(node, pairIdx) {
-        const g = node.graph;
-        const ii = findIn(node, `in${pairIdx}`), io = findOut(node, `out${pairIdx}`);
-        if (ii < 0 || io < 0) return;
-
-        let base = null, typ = null;
-        const inSlot = node.inputs[ii];
-
-        if (inSlot?.link != null && g) {
-            const info = getSourceLabel(g, inSlot.link);
-            if (info) { base = info.label; typ = info.type; }
-        }
-        if (!base && node.__inheritedMeta?.[pairIdx]) {
-            const m = node.__inheritedMeta[pairIdx];
-            base = m.labelDisplay || m.label || m.type || null;
-            typ = m.type || null;
-        }
-        if (!base) { resetPairLabels(node, pairIdx); node.setDirtyCanvas(true, true); return; }
-
-        rememberPairMeta(node, pairIdx, { label: base, type: (typ || base).toUpperCase() });
-        dedupeLabels(node);
-    }
-
-    // -------- entretien des ports
-    function sweepPorts(node) {
-        const seenIn = new Set();
-        for (let i = (node.inputs?.length || 0) - 1; i >= 0; i--) {
-            const s = node.inputs[i];
-            const m = s?.name?.match?.(/^in(\d+)$/);
-            if (!m) continue;
-            if (seenIn.has(s.name) && s.link == null) node.removeInput(i);
-            else seenIn.add(s.name);
-        }
-        const seenOut = new Set();
-        for (let i = (node.outputs?.length || 0) - 1; i >= 0; i--) {
-            const s = node.outputs[i];
-            const m = s?.name?.match?.(/^out(\d+)$/);
-            if (!m) continue;
-            if (seenOut.has(s.name) && ((s.links?.length || 0) === 0)) node.removeOutput(i);
-            else seenOut.add(s.name);
-        }
-        node.setSize(node.computeSize());
-        node.setDirtyCanvas(true, true);
-    }
-
-    // -------- sizing / héritage
-    function refreshInheritedMeta(node) {
-        const up = upstreamHub(node);
-        node.__inheritedMeta = up?.__pairMeta ? JSON.parse(JSON.stringify(up.__pairMeta)) : {};
-    }
-    function currentPairCount(node) {
-        let c = 0;
-        for (let k = 1; k <= MAX; k++) {
-            const ii = findIn(node, `in${k}`), io = findOut(node, `out${k}`);
-            if (ii < 0 || io < 0) break;
-            c++;
-        }
-        return c;
-    }
-    function addPairs(node, target) {
-        const have = currentPairCount(node);
-        if (target <= have) return;
-        for (let n = have + 1; n <= Math.min(MAX, target); n++) {
-            if (findIn(node, `in${n}`) < 0) node.addInput(`in${n}`, INPUT_ANY);
-            if (findOut(node, `out${n}`) < 0) node.addOutput(`out${n}`, OUTPUT_ANY);
-            resetPairLabels(node, n);
-        }
-        node.setSize(node.computeSize());
-        node.setDirtyCanvas(true, true);
-    }
-    function removeLastPairIfEmpty(node) {
-        const last = currentPairCount(node);
-        if (last <= 2) return false;
-        if (!isPairFree(node, last)) return false;
-        resetPairLabels(node, last);
-        const ii = findIn(node, `in${last}`), io = findOut(node, `out${last}`);
-        if (io >= 0) node.removeOutput(io);
-        if (ii >= 0) node.removeInput(ii);
-        node.setSize(node.computeSize());
-        node.setDirtyCanvas(true, true);
-        return true;
-    }
-    function desiredTarget(node) {
-        const base = Math.max(usageLevel(node), metaLevel(node), upstreamAdvertisedLvl(node));
-        return Math.max(2, Math.min(MAX, base ? base + 1 : currentPairCount(node)));
-    }
-    function ensurePairCount(node) {
-        sweepPorts(node);
-        const target = desiredTarget(node);
-        let cur = currentPairCount(node);
-        if (cur < target) {
-            addPairs(node, target);
-            if (isPipeInConnected(node)) { refreshInheritedMeta(node); applyAllInheritedLabels(node); }
-            else { dedupeLabels(node); }
-            return;
-        }
-        while (cur > target) {
-            if (!removeLastPairIfEmpty(node)) break;
-            cur = currentPairCount(node);
-        }
-        dedupeLabels(node);
-    }
-    function applyAllInheritedLabels(node) {
-        const use = upstreamAdvertisedLvl(node);
-        const count = currentPairCount(node);
-        for (let k = 1; k <= Math.min(count, use); k++) {
-            const m = node.__inheritedMeta?.[k];
-            if (m) rememberPairMeta(node, k, { label: (m.labelDisplay || m.label || m.type || ""), type: (m.type || "") });
-        }
-        for (let k = use + 1; k <= count; k++) if (isPairFree(node, k)) resetPairLabels(node, k);
-        dedupeLabels(node);
-    }
-
-    // -------- cascade aval (multi-niveaux, Set/Get inclus)
-    function broadcastDownstreamCascade(node) {
-        const seen = new Set();
-        let frontier = [node];
-        const step = () => {
-            const next = [];
-            for (const src of frontier) {
-                const kids = immediateDownstreamHubs(src);
-                for (const dn of kids) {
-                    if (seen.has(dn.id)) continue;
-                    seen.add(dn.id);
-                    refreshInheritedMeta(dn);
-                    applyAllInheritedLabels(dn);
-                    ensurePairCount(dn);
-                    next.push(dn);
-                }
+    function renderChannels(node, origins, up, rules) {
+        const fixed = isFixed(node);
+        const seen = new Map();
+        node.__pairMeta = {};
+        for (let k = 1; k < node.inputs.length; k++) {
+            const input = node.inputs[k], output = node.outputs[k];
+            const meta = input.link != null ? sourceMeta(origins[k], fixed) : up?.__pairMeta?.[k];
+            if (meta) node.__pairMeta[k] = meta;
+            const base = (fixed ? meta?.type : meta?.label) || meta?.label || meta?.type;
+            const count = seen.get(base) || 0;
+            seen.set(base, count + 1);
+            const label = base && (fixed || !count ? base : `${base}_${count}`);
+            const type = meta?.type;
+            const palette = globalThis.LGraphCanvas?.link_type_colors;
+            const color = meta?.color || (type ? palette?.[type] || "#AAA" : undefined);
+            for (const slot of [input, output]) {
+                if (!slot) continue;
+                if (fixed) slot.localized_name = label || slot.name;
+                else if (label) setSlotUILabel(slot, label);
+                else resetSlotUILabel(slot);
+                slot.color_on = slot.color_off = color;
             }
-            if (next.length) { frontier = next; setTimeout(step, 0); }
-        };
-        setTimeout(step, 0);
+            // Nodes 2.0 paints wildcard dots in the DOM, ignoring LiteGraph's slot colors.
+            if (rules && color) {
+                const key = CSS.escape(String(node.id));
+                const fallback = CSS.supports("color", color) ? color : "#AAA";
+                const fill = type && !meta.color ? `var(--color-datatype-${CSS.escape(type.toUpperCase())}, ${fallback})` : fallback;
+                rules.push(`[data-slot-key="${key}-in-${k}"],[data-slot-key="${key}-out-${k}"]{background-color:${fill}}`);
+            }
+        }
+        node.setDirtyCanvas(true, true);
+    }
+    // -------- sizing / héritage
+    function resizeHub(node, up) {
+        const universal = node.comfyClass === UNIVERSAL_CLASS;
+        const fixed = isFixed(up);
+        const inherited = fixed ? up.outputs.length - 1 : up ? advertisedLevel(up) : 0;
+        const used = Math.max(usageLevel(node), inherited);
+        const inputCount = universal ? Math.min(50, Math.max(4, used + 1)) : Math.min(MAX, Math.max(2, used + 1));
+        const outputCount = universal ? Math.min(50, Math.max(3, used)) : inputCount;
+        // The backend selects outputs by index. Only trim the unused suffix.
+        let resized = false;
+        while (node.outputs.length > outputCount + 1 && !node.outputs.at(-1).links?.length) { node.removeOutput(node.outputs.length - 1); resized = true; }
+        while (node.inputs.length > inputCount + 1 && node.inputs.at(-1).link == null) { node.removeInput(node.inputs.length - 1); resized = true; }
+        while (node.inputs.length <= inputCount) { node.addInput(`in${node.inputs.length}`, INPUT_ANY); resized = true; }
+        while (node.outputs.length <= outputCount) { node.addOutput(`out${node.outputs.length}`, OUTPUT_ANY); resized = true; }
+
+        if (resized) node.setSize(node.computeSize());
     }
 
-    // -------- FIX global (composante connexe)
-    function collectConnectedHubs(root) {
-        const set = new Set([root.id]);
-        const q = [root];
-        while (q.length) {
-            const n = q.shift();
-            const up = upstreamHub(n);
-            if (up && !set.has(up.id)) { set.add(up.id); q.push(up); }
-            immediateDownstreamHubs(n).forEach((k) => { if (!set.has(k.id)) { set.add(k.id); q.push(k); } });
+    const pendingGraphs = new WeakSet();
+    function syncGraph(graph) {
+        const root = graph.rootGraph || graph;
+        const seen = new Set();
+        const rules = [];
+        function visit(node) {
+            if (seen.has(node)) return;
+            seen.add(node);
+            const up = upstreamHub(node);
+            if (up) visit(up);
+            const origins = [];
+            for (let k = 1; k < node.inputs.length; k++) {
+                if (node.inputs[k].link == null) continue;
+                const origin = ultimateOriginOut(node.graph, node.inputs[k].link);
+                if (isPipe(origin?.node)) visit(origin.node);
+                origins[k] = origin;
+            }
+            if (!isFixed(node)) resizeHub(node, up);
+            renderChannels(node, origins, up, dotStyles && node.graph === app.canvas?.graph ? rules : null);
         }
-        return [...set].map((id) => root.graph.getNodeById(id)).filter(Boolean);
+        for (const g of [root, ...(root.subgraphs?.values() ?? [])]) {
+            for (const node of g._nodes) if (isPipe(node)) visit(node);
+        }
+        if (dotStyles && root === (app.canvas?.graph?.rootGraph || app.canvas?.graph)) dotStyles.textContent = rules.join("\n");
     }
-    function topoOrder(hubs) {
-        const id2 = new Map(hubs.map((h) => [h.id, h]));
-        const indeg = new Map(hubs.map((h) => [h.id, 0]));
-        const adj = new Map(hubs.map((h) => [h.id, []]));
-        for (const h of hubs) {
-            const dn = immediateDownstreamHubs(h).filter((k) => id2.has(k.id));
-            adj.get(h.id).push(...dn.map((k) => k.id));
-            dn.forEach((k) => indeg.set(k.id, indeg.get(k.id) + 1));
-        }
-        const q = []; indeg.forEach((v, id) => { if (v === 0) q.push(id); });
-        const order = [];
-        while (q.length) {
-            const id = q.shift(); order.push(id2.get(id));
-            for (const v of adj.get(id)) { const nv = indeg.get(v) - 1; indeg.set(v, nv); if (nv === 0) q.push(v); }
-        }
-        return order.length ? order : hubs;
+    function scheduleSync(graph) {
+        if (!graph) return;
+        const root = graph.rootGraph || graph;
+        if (pendingGraphs.has(root)) return;
+        pendingGraphs.add(root);
+        setTimeout(() => {
+            pendingGraphs.delete(root);
+            syncGraph(root);
+        }, 0);
     }
-    function runFixFrom(root) {
-        try {
-            const hubs = collectConnectedHubs(root);
-            const ordered = topoOrder(hubs);
-            for (const h of ordered) sweepPorts(h);
-            for (const h of ordered) { if (isPipeInConnected(h)) refreshInheritedMeta(h); applyAllInheritedLabels(h); ensurePairCount(h); }
-            for (const h of ordered) { sweepPorts(h); dedupeLabels(h); h.setDirtyCanvas(true, true); }
-        } catch (e) { console.warn("[PipeHub/Fix] error:", e); }
+
+    // Older versions could save out5 at index 3 after pruning empty middle slots.
+    function restoreSlotOrder(graph) {
+        let byId;
+        for (const node of graph.nodes || []) {
+            if (node.type !== HUB_CLASS) continue;
+            for (const [side, prefix] of [["inputs", "in"], ["outputs", "out"]]) {
+                const slots = node[side];
+                if (!slots?.length) continue;
+                const numbers = slots.slice(1).map(s => Number(s.name.slice(prefix.length)));
+                if (numbers.every((n, i) => n === i + 1)) continue;
+                if (numbers.some(n => !Number.isInteger(n) || n < 1 || n > MAX)) continue;
+                byId ??= new Map((graph.links || []).map(link => [Array.isArray(link) ? link[0] : link.id, link]));
+                const input = side === "inputs";
+                const ordered = [slots[0]];
+                for (const [i, n] of numbers.entries()) {
+                    const slot = slots[i + 1];
+                    const ids = input ? (slot.link == null ? [] : [slot.link]) : (slot.links || []);
+                    if (!input && ordered[n]?.links?.length) {
+                        ordered[n].links = [...new Set([...ordered[n].links, ...ids])];
+                    } else if (!ordered[n] || ids.length) {
+                        ordered[n] = slot;
+                    }
+                    if (slot.slot_index != null) slot.slot_index = n;
+                    for (const id of ids) {
+                        const link = byId.get(id);
+                        if (!link) continue;
+                        if (Array.isArray(link)) link[input ? 4 : 2] = n;
+                        else link[input ? "target_slot" : "origin_slot"] = n;
+                    }
+                }
+                for (let i = 1; i < ordered.length; i++) {
+                    ordered[i] ??= input ? { name: prefix + i, type: "*", link: null } : { name: prefix + i, type: "*", links: [] };
+                }
+                node[side] = ordered;
+            }
+        }
     }
 
     // -------- extension
     app.registerExtension({
         name: "Lightx02.PipeHub.UI.anyIO.v7.4",
+        setup() {
+            dotStyles = document.createElement("style");
+            document.head.append(dotStyles);
+            app.canvas.canvas.addEventListener("litegraph:set-graph", () => scheduleSync(app.canvas.graph));
+            scheduleSync(app.canvas.graph);
+        },
+        afterConfigureGraph() { scheduleSync(app.canvas?.graph); },
+        beforeConfigureGraph(graph) {
+            restoreSlotOrder(graph);
+            for (const subgraph of graph.definitions?.subgraphs ?? []) restoreSlotOrder(subgraph);
+        },
         beforeRegisterNodeDef(nodeType, nodeData) {
-            if (nodeData?.name !== HUB_CLASS) return;
+            const universal = nodeData?.name === UNIVERSAL_CLASS;
+            const fixed = fixedPipe.test(nodeData?.name);
+            if (nodeData?.name !== HUB_CLASS && !universal && !fixed) return;
 
             const onCreated = nodeType.prototype.onNodeCreated;
             const onConn = nodeType.prototype.onConnectionsChange;
-            const onDraw = nodeType.prototype.onDrawForeground;
             const onMenu = nodeType.prototype.getExtraMenuOptions;
 
+            nodeType.prototype.onConnectionsChange = function () {
+                const ret = onConn ? onConn.apply(this, arguments) : undefined;
+                scheduleSync(this.graph);
+                return ret;
+            };
+            const onRemoved = nodeType.prototype.onRemoved;
+            nodeType.prototype.onRemoved = function () {
+                scheduleSync(this.graph || app.canvas?.graph);
+                return onRemoved?.apply(this, arguments);
+            };
+            if (fixed) return;
+
             nodeType.prototype.onNodeCreated = function () {
-                this.title = TITLE;
+                if (!universal) this.title = TITLE;
                 this.__pairMeta = this.__pairMeta || {};
-                this.__inheritedMeta = this.__inheritedMeta || {};
-
-                // bouton Fix
-                this.addWidget?.("button", "Fix", null, () => runFixFrom(this));
-
-                setTimeout(() => {
-                    sweepPorts(this);
-                    // purge visuelle > in2/out2 si vides
-                    for (let k = MAX; k >= 3; k--) {
-                        const iO = findOut(this, `out${k}`); if (iO >= 0 && ((this.outputs[iO]?.links?.length || 0) === 0)) this.removeOutput(iO);
-                        const iI = findIn(this, `in${k}`); if (iI >= 0 && this.inputs[iI]?.link == null) this.removeInput(iI);
-                    }
-                    this.setSize(this.computeSize());
-                    this.setDirtyCanvas(true, true);
-                    ensurePairCount(this);
-                }, 0);
-
-                // cold start: quelques secondes pour rescanner (graph rechargé/F5, Set/Get déjà là)
-                this.__coldTries = 7;
-                this.__coldTimer = setInterval(() => {
-                    if (!this.graph) { clearInterval(this.__coldTimer); return; }
-                    if (isPipeInConnected(this)) { refreshInheritedMeta(this); applyAllInheritedLabels(this); ensurePairCount(this); }
-                    const hasMeta = !!Object.keys(this.__pairMeta || {}).length;
-                    if (--this.__coldTries <= 0 || hasMeta) clearInterval(this.__coldTimer);
-                }, 450);
+                if (universal) resizeHub(this, null);
+                else this.addWidget?.("button", "Fix", null, () => syncGraph(this.graph));
+                setTimeout(() => scheduleSync(this.graph), 0);
 
                 if (onCreated) onCreated.apply(this, arguments);
             };
 
-            nodeType.prototype.onRemoved = function () {
-                if (this.__coldTimer) clearInterval(this.__coldTimer);
-            };
-
             nodeType.prototype.getExtraMenuOptions = function (_, options) {
-                options.push({ content: "Fix Pipe Network", callback: () => runFixFrom(this) });
+                options.push({ content: "Fix Pipe Network", callback: () => syncGraph(this.graph) });
                 if (onMenu) onMenu.apply(this, arguments);
             };
 
-            nodeType.prototype.onConnectionsChange = function (type, slotIndex) {
-                const ret = onConn ? onConn.apply(this, arguments) : undefined;
-
-                setTimeout(() => {
-                    if (type === LiteGraph.INPUT) {
-                        const s = this.inputs?.[slotIndex];
-                        if (s?.name === "pipe_in") {
-                            if (isPipeInConnected(this)) { refreshInheritedMeta(this); applyAllInheritedLabels(this); }
-                            else { this.__inheritedMeta = {}; }
-                            ensurePairCount(this);
-                            // IMPORTANT: always cascade — Set/Get et multi-liens compris
-                            broadcastDownstreamCascade(this);
-                            return;
-                        }
-                    }
-
-                    let idx = null;
-                    if (type === LiteGraph.INPUT) {
-                        const s = this.inputs?.[slotIndex]; const m = s?.name?.match?.(/^in(\d+)$/); if (m) idx = Number(m[1]);
-                    } else if (type === LiteGraph.OUTPUT) {
-                        const s = this.outputs?.[slotIndex]; const m = s?.name?.match?.(/^out(\d+)$/); if (m) idx = Number(m[1]);
-                    }
-                    if (idx != null) applyPairLabels(this, idx);
-
-                    ensurePairCount(this);
-                    broadcastDownstreamCascade(this);
-                }, 0);
-
-                return ret;
-            };
-
-            nodeType.prototype.onDrawForeground = function (ctx) {
-                if (onDraw) onDraw.apply(this, arguments);
-                const meta = this.__pairMeta || {};
-                ctx.save();
-                ctx.font = "12px sans-serif";
-                for (let i = 0; i < (this.inputs?.length || 0); i++) {
-                    const s = this.inputs[i]; const m = s?.name?.match?.(/^in(\d+)$/); if (!m) continue;
-                    const idx = Number(m[1]); const info = meta[idx]; const label = info?.labelDisplay || info?.label;
-                    if (!label) continue;
-                    const p = this.getConnectionPos(true, i);
-                    ctx.fillStyle = "rgba(32,33,36,0.8)";
-                    ctx.fillRect(p[0] + 10, p[1] - 8, 140, 16);
-                    ctx.fillStyle = "#e8eaed";
-                    ctx.fillText(label, p[0] + 12, p[1] + 4);
-                }
-                for (let i = 0; i < (this.outputs?.length || 0); i++) {
-                    const s = this.outputs[i]; const m = s?.name?.match?.(/^out(\d+)$/); if (!m) continue;
-                    const idx = Number(m[1]); const info = meta[idx]; const label = info?.labelDisplay || info?.label;
-                    if (!label) continue;
-                    const p = this.getConnectionPos(false, i);
-                    const tw = ctx.measureText(label).width;
-                    ctx.fillStyle = "rgba(32,33,36,0.8)";
-                    ctx.fillRect(p[0] - tw - 14, p[1] - 8, tw + 8, 16);
-                    ctx.fillStyle = "#e8eaed";
-                    ctx.fillText(label, p[0] - tw - 12, p[1] + 4);
-                }
-                ctx.restore();
-            };
         },
     });
 
-    // Sweep auto après chargement (F5)
-    let bootDone = false;
-    const boot = setInterval(() => {
-        const g = app.graph;
-        if (!g || !(g._nodes || g.nodes)) return;
-        clearInterval(boot);
-        if (bootDone) return;
-        bootDone = true;
-        setTimeout(() => {
-            const hubs = (g._nodes || g.nodes || []).filter((n) => n && n.comfyClass === HUB_CLASS);
-            hubs.forEach((h) => {
-                try { // Fix depuis chaque hub (réseau local)
-                    const list = (function collect(root) {
-                        const seen = new Set([root.id]); const q = [root]; const acc = [];
-                        while (q.length) {
-                            const n = q.shift(); acc.push(n);
-                            const up = upstreamHub(n); if (up && !seen.has(up.id)) { seen.add(up.id); q.push(up); }
-                            immediateDownstreamHubs(n).forEach(k => { if (!seen.has(k.id)) { seen.add(k.id); q.push(k); } });
-                        } return acc;
-                    })(h);
-                    const uniq = new Map(list.map(n => [n.id, n]));
-                    const ordered = (function topo(nodes) {
-                        const id2 = new Map(nodes.map(n => [n.id, n])); const indeg = new Map(nodes.map(n => [n.id, 0])); const adj = new Map(nodes.map(n => [n.id, []]));
-                        for (const x of nodes) { const dn = immediateDownstreamHubs(x).filter(k => id2.has(k.id)); adj.get(x.id).push(...dn.map(k => k.id)); dn.forEach(k => indeg.set(k.id, indeg.get(k.id) + 1)); }
-                        const q = []; indeg.forEach((v, id) => { if (v === 0) q.push(id); }); const order = []; while (q.length) { const id = q.shift(); order.push(id2.get(id)); for (const v of adj.get(id)) { const nv = indeg.get(v) - 1; indeg.set(v, nv); if (nv === 0) q.push(v); } }
-                        return order.length ? order : nodes;
-                    })([...uniq.values()]);
-                    ordered.forEach(x => { sweepPorts(x); if (isPipeInConnected(x)) refreshInheritedMeta(x); applyAllInheritedLabels(x); ensurePairCount(x); sweepPorts(x); x.setDirtyCanvas(true, true); });
-                } catch (e) { }
-            });
-        }, 700);
-    }, 300);
 })();
 

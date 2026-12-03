@@ -37,84 +37,70 @@ def extract_prompts_from_parameters(parameters: str) -> Tuple[str, str]:
     positive = parameters.split('Steps:')[0].strip()
     return strip_lora_tags(positive), ""
 
-def _extract_from_workflow_json_str(workflow_str: str) -> Tuple[str, str]:
-    if not isinstance(workflow_str, str) or not workflow_str:
-        return "", ""
-    try:
-        wf = json.loads(workflow_str)
-    except Exception:
-        return "", ""
-
-    if not isinstance(wf, dict) or 'nodes' not in wf or not isinstance(wf.get('nodes'), list):
-        if isinstance(wf, dict):
-            p = wf.get('prompt') or wf.get('positive') or ""
-            n = wf.get('negative') or ""
-            return strip_lora_tags(str(p)), strip_lora_tags(str(n))
-        return "", ""
+def _extract_from_workflow(wf: dict) -> Tuple[str, str]:
+    if not isinstance(wf.get('nodes'), list):
+        return strip_lora_tags(wf.get('prompt') or wf.get('positive')), strip_lora_tags(wf.get('negative'))
 
     nodes_by_id: Dict[str, Any] = {str(n.get('id')): n for n in wf['nodes']}
-    all_links = wf.get('links', [])
+    links = {}
+    for link in wf.get("links") or ():
+        if isinstance(link, list) and len(link) >= 5:
+            links[str(link[0])] = (link[1], link[3], link[4])
+        elif isinstance(link, dict) and "id" in link:
+            links[str(link["id"])] = (link.get("origin_id"), link.get("target_id"), link.get("target_slot"))
 
-    def is_sampler(node: Dict[str, Any]) -> bool:
-        return isinstance(node, dict) and 'Sampler' in str(node.get('type', ''))
-
-    def check_downstream_for_sampler(start_node: Dict[str, Any], visited=None) -> bool:
-        if visited is None:
-            visited = set()
-        sid = str(start_node.get('id'))
-        if sid in visited:
-            return False
-        visited.add(sid)
-        if is_sampler(start_node):
-            return True
-        for outp in start_node.get('outputs', []):
-            for link_id in outp.get('links', []):
-                link_info = next((l for l in all_links if str(l[0]) == str(link_id)), None)
-                if link_info:
-                    target_node = nodes_by_id.get(str(link_info[3]))
-                    if target_node and check_downstream_for_sampler(target_node, visited):
-                        return True
-        return False
-
-    def resolve_text_fallback(node: Dict[str, Any]) -> str:
-        inputs = node.get('inputs', [])
-        if not any(i.get('type') == 'STRING' and 'link' in i for i in inputs):
-            widgets = node.get('widgets_values', [])
-            val = next((w for w in widgets if isinstance(w, str)), "")
-            return strip_lora_tags(val)
-        collected = ""
-        for i in inputs:
-            if i.get('type') == 'STRING' and 'link' in i:
-                link_info = next((l for l in all_links if str(l[0]) == str(i['link'])), None)
-                if link_info:
-                    origin_id = str(link_info[1])
-                    origin_node = nodes_by_id.get(origin_id)
-                    if origin_node:
-                        collected += resolve_text_fallback(origin_node)
-        return strip_lora_tags(collected)
-
-    pos_prompts: List[str] = []
-    neg_prompts: List[str] = []
-
-    for node in wf['nodes']:
-        if 'CLIPTextEncode' in str(node.get('type', '')):
-            if not check_downstream_for_sampler(node):
+    def sampler_roles(node):
+        pending = [node]
+        visited, roles = set(), set()
+        while pending:
+            current = pending.pop()
+            node_id = current["id"]
+            if node_id in visited:
                 continue
-            text_input = next((i for i in node.get('inputs', []) if i.get('name') == 'text'), None)
-            if text_input and 'link' in text_input:
-                link_info = next((l for l in all_links if str(l[0]) == str(text_input['link'])), None)
-                if link_info:
-                    origin_node = nodes_by_id.get(str(link_info[1]))
-                    prompt_text = resolve_text_fallback(origin_node) if origin_node else ""
-                else:
-                    prompt_text = ""
-            else:
-                prompt_text = (node.get('widgets_values') or [""])[0] if isinstance(node.get('widgets_values'), list) else ""
-            prompt_text = strip_lora_tags(prompt_text)
-            if 'negative' in str(node.get('title', '')).lower():
-                neg_prompts.append(prompt_text)
-            else:
-                pos_prompts.append(prompt_text)
+            visited.add(node_id)
+            for output in current.get("outputs", []):
+                for link_id in output.get("links") or ():
+                    link = links.get(str(link_id))
+                    target = nodes_by_id.get(str(link[1])) if link else None
+                    if not target:
+                        continue
+                    if "Sampler" in str(target.get("type", "")):
+                        inputs = target.get("inputs") or []
+                        slot = link[2]
+                        name = inputs[slot].get("name") if isinstance(slot, int) and 0 <= slot < len(inputs) else None
+                        roles.add(name if name in ("positive", "negative") else "unknown")
+                    else:
+                        pending.append(target)
+        return roles
+
+    def resolve_text(node, path):
+        if node["id"] in path:
+            return ""
+        upstream = []
+        for port in node.get("inputs") or []:
+            link = links.get(str(port.get("link")))
+            if port.get("type") == "STRING" and link:
+                source = nodes_by_id.get(str(link[0]))
+                if source:
+                    upstream.append(resolve_text(source, path | {node["id"]}))
+        if upstream:
+            return " ".join(filter(None, upstream))
+        return next((w for w in node.get("widgets_values") or [] if isinstance(w, str)), "")
+
+    pos_prompts, neg_prompts = [], []
+    for node in nodes_by_id.values():
+        if "CLIPTextEncode" not in str(node.get("type", "")):
+            continue
+        roles = sampler_roles(node)
+        if not roles:
+            continue
+        text = strip_lora_tags(resolve_text(node, set()))
+        if roles == {"unknown"}:
+            roles = {"negative" if "negative" in str(node.get("title", "")).lower() else "positive"}
+        if "positive" in roles:
+            pos_prompts.append(text)
+        if "negative" in roles:
+            neg_prompts.append(text)
 
     return " ".join(pos_prompts).strip(), " ".join(neg_prompts).strip()
 
@@ -124,11 +110,21 @@ def extract_prompts_from_metadata(meta: Dict[str, Any]) -> Tuple[str, str]:
     params = meta.get('parameters')
     if isinstance(params, str) and params.strip():
         return extract_prompts_from_parameters(params)
-    wf = meta.get('workflow') or meta.get('prompt')
-    if isinstance(wf, str) and wf.strip():
-        return _extract_from_workflow_json_str(wf)
-    raw_pos = meta.get('prompt', '')
-    return strip_lora_tags(str(raw_pos)), ""
+    for key in ('workflow', 'prompt'):
+        value = meta.get(key)
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+            except json.JSONDecodeError:
+                parsed = None
+            if key == 'prompt' and not isinstance(parsed, dict):
+                return strip_lora_tags(value), ""
+            value = parsed
+        if isinstance(value, dict):
+            prompts = _extract_from_workflow(value)
+            if any(prompts):
+                return prompts
+    return "", ""
 
 def collect_from_paths_json(paths_json: str) -> Tuple[str, str, str]:
     positive_acc: List[str] = []
@@ -148,7 +144,14 @@ def collect_from_paths_json(paths_json: str) -> Tuple[str, str, str]:
         if it.get('type') != 'image':
             continue
 
-        meta = it.get('metadata') or {}
+        meta = it.get('metadata')
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta)
+            except json.JSONDecodeError:
+                meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
         if (not meta) and it.get('path') and os.path.exists(it['path']):
             try:
                 with Image.open(it['path']) as im:

@@ -7,6 +7,7 @@ import { app } from "/scripts/app.js";
 // ----- SECTION: Register Extension -----
 (function () {
     const EXT_NAME = "LinkColors.ContextToggle.IOAwareAttachDetach.Separated";
+    const SETTING = "Lightx02.Links.ColorBySocket";
     const STORAGE_KEY = "linkcolors_enabled";
 
     // ----- SECTION: State -----
@@ -19,12 +20,14 @@ import { app } from "/scripts/app.js";
         const g = canvas?.graph; if (!g || !link) return null;
         const on = g.getNodeById(link.origin_id);
         const o = on?.outputs?.[link.origin_slot];
+        if (o?.type === "*") return on.__pairMeta?.[link.origin_slot]?.type || "*";
         return o?.type || o?.name || null;
     }
     function getInputType(canvas, link) {
         const g = canvas?.graph; if (!g || !link) return null;
         const tn = g.getNodeById(link.target_id);
         const i = tn?.inputs?.[link.target_slot];
+        if (i?.type === "*") return tn.__pairMeta?.[link.target_slot]?.type || "*";
         return i?.type || i?.name || null;
     }
     function isGenericType(t) {
@@ -92,33 +95,24 @@ import { app } from "/scripts/app.js";
     }
 
     // ----- SECTION: Patch Attach/Detach -----
-    let ORIGINAL_RENDER = null;
-    function ensureOriginal() {
-        if (!ORIGINAL_RENDER) ORIGINAL_RENDER = LiteGraph.LGraphCanvas.prototype.renderLink;
-    }
     function attachPatch() {
-        ensureOriginal();
-        if (LiteGraph.LGraphCanvas.prototype.renderLink.__ioaware_patched__) return;
-        const PATCHED = function (ctx, a, b, link, skip_border, flow, color, start_dir, end_dir) {
-            const forced = resolveColor(this, link, color);
-            return ORIGINAL_RENDER.call(this, ctx, a, b, link, skip_border, flow, forced, start_dir, end_dir);
+        const proto = LiteGraph.LGraphCanvas.prototype;
+        const render = proto.renderLink;
+        proto.renderLink = function (...args) {
+            if (State.enabled && args[3] && !args[6]) args[6] = resolveColor(this, args[3], args[6]);
+            return render.apply(this, args);
         };
-        PATCHED.__ioaware_patched__ = true;
-        LiteGraph.LGraphCanvas.prototype.renderLink = PATCHED;
-    }
-    function detachPatch() {
-        if (!ORIGINAL_RENDER) return;
-        LiteGraph.LGraphCanvas.prototype.renderLink = ORIGINAL_RENDER;
     }
 
     // ----- SECTION: Toggle API -----
     function setEnabled(v) {
         State.enabled = !!v;
         try { localStorage.setItem(STORAGE_KEY, State.enabled ? "1" : "0"); } catch { }
-        if (State.enabled) attachPatch(); else detachPatch();
-        if (app?.canvas) { app.canvas.setDirty(true, true); app.canvas.draw(true, true); }
+        if (app?.canvas) { app.canvas.setDirty(true, true); }
     }
-    function toggle() { setEnabled(!State.enabled); }
+    function toggle() {
+        app.ui.settings.setSettingValue(SETTING, !State.enabled);
+    }
 
     // ----- SECTION: Context Menu -----
     let ORIGINAL_MENU = null;
@@ -138,9 +132,16 @@ import { app } from "/scripts/app.js";
     // ----- SECTION: Setup -----
     app.registerExtension({
         name: EXT_NAME,
+        settings: [{
+            id: SETTING,
+            name: "Color links by input and output type",
+            type: "boolean",
+            defaultValue: State.enabled,
+            onChange: setEnabled,
+        }],
         setup() {
             installCanvasMenu();
-            if (State.enabled) attachPatch(); else detachPatch();
+            attachPatch();
         },
     });
 })();

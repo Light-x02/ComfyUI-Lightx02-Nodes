@@ -1,3 +1,4 @@
+import logging
 import os
 import importlib
 
@@ -6,14 +7,12 @@ WEB_DIRECTORY = "./js"
 NODE_CLASS_MAPPINGS = {}
 NODE_DISPLAY_NAME_MAPPINGS = {}
 
-SKIP_MODULES = set({
-})
 
 def _safe_import(module_name):
     try:
         return importlib.import_module(f"{__name__}.{module_name}")
-    except Exception as e:
-        print(f"[custom_nodes] Import failed for {module_name}: {e}")
+    except Exception:
+        logging.exception("[Lightx02] Could not import %s", module_name)
         return None
 
 def _discover_modules():
@@ -27,8 +26,6 @@ def _discover_modules():
         if fname.startswith("_"):
             continue
         mod_name = fname[:-3]
-        if mod_name in SKIP_MODULES:
-            continue
         mods.append(mod_name)
     mods.sort()
     return mods

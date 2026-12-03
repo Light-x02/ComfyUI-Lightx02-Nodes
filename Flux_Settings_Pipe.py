@@ -3,9 +3,13 @@
 
 # === SECTION: IMPORTS ===
 import os
+import logging
 import json
 import re
+import tempfile
+from pathlib import PureWindowsPath
 import torch
+from ._resolutions import RESOLUTIONS
 import comfy.model_management
 import comfy.samplers
 import comfy.sample
@@ -48,28 +52,12 @@ class FluxSettingsPipe:
         return {
             "required": {
                 "resolution_flux": (
-                    [
-                        "1056x2112 (0.5)","1056x2016 (0.52)","1152x2016 (0.57)","1152x1920 (0.6)",
-                        "1248x1824 (0.68)","1248x1728 (0.72)","1344x1728 (0.78)","1344x1632 (0.82)",
-                        "1440x1632 (0.88)","1440x1536 (0.94)","1536x1536 (1.0)","1536x1440 (1.07)",
-                        "1632x1440 (1.13)","1632x1344 (1.21)","1728x1344 (1.29)","1728x1248 (1.38)",
-                        "1824x1248 (1.46)","1920x1152 (1.67)","2016x1152 (1.75)","2016x1056 (1.91)",
-                        "2112x1056 (2.0)","2208x1056 (2.09)","2304x960 (2.4)","2400x960 (2.5)",
-                        "2496x864 (2.89)","2592x864 (3.0)",
-                    ],
+                    RESOLUTIONS["FLUX"],
                     {"default": "1536x1536 (1.0)"}
                 ),
                 "mode_resolution": ("BOOLEAN", {"default": True, "label_on": "Flux", "label_off": "SDXL"}),
                 "resolution_sdxl": (
-                    [
-                        "704x1408 (0.5)","704x1344 (0.52)","768x1344 (0.57)","768x1280 (0.6)",
-                        "832x1216 (0.68)","832x1152 (0.72)","896x1152 (0.78)","896x1088 (0.82)",
-                        "960x1088 (0.88)","960x1024 (0.94)","1024x1024 (1.0)","1024x960 (1.07)",
-                        "1088x960 (1.13)","1088x896 (1.21)","1152x896 (1.29)","1152x832 (1.38)",
-                        "1216x832 (1.46)","1280x768 (1.67)","1344x768 (1.75)","1344x704 (1.91)",
-                        "1408x704 (2.0)","1472x704 (2.09)","1536x640 (2.4)","1600x640 (2.5)",
-                        "1664x576 (2.89)","1728x576 (3.0)",
-                    ],
+                    RESOLUTIONS["SDXL"],
                     {"default": "1024x1024 (1.0)"}
                 ),
                 "flip_orientation": ("BOOLEAN", {"default": False, "label_on": "Swap W/H", "label_off": "Default"}),
@@ -83,6 +71,7 @@ class FluxSettingsPipe:
 
                 # Interrupteur qui (dés)active l'influence de guidance + cfg
                 "apply_guidance_cfg": ("BOOLEAN", {
+                    "tooltip": "When disabled, conditioning passes through and the CFG output is 0.",
                     "default": True,
                     "label_on":  "Apply Guidance+CFG",
                     "label_off": "Disable Guidance+CFG"
@@ -134,8 +123,8 @@ class FluxSettingsPipe:
         if flip_orientation:
             width, height = height, width
 
-        width  = max(8, min(width,  MAX_RESOLUTION))
-        height = max(8, min(height, MAX_RESOLUTION))
+        width  = max(8, min(width,  MAX_RESOLUTION)) // 8 * 8
+        height = max(8, min(height, MAX_RESOLUTION)) // 8 * 8
 
         latent = torch.zeros([batch_size, 4, height // 8, width // 8], device=self.device)
         sampler = comfy.samplers.sampler_object(sampler_name)
@@ -197,11 +186,11 @@ class FluxPipeUnpack:
     CATEGORY = "💡Lightx02/utilities"
 
     def unpack(self, pipe):
-        latent = pipe.get("latent", {"samples": torch.zeros([1,4,64,64])})
+        latent = pipe["latent"] if "latent" in pipe else {"samples": torch.zeros([1, 4, 64, 64])}
         width = int(pipe.get("width", 0))
         height = int(pipe.get("height", 0))
         sampler = pipe.get("sampler", None)
-        sigmas = pipe.get("sigmas", torch.FloatTensor([]))
+        sigmas = pipe["sigmas"] if "sigmas" in pipe else torch.empty(0)
         noise = pipe.get("noise", None)
         seed = int(pipe.get("seed", 0))
         cfg = float(pipe.get("cfg", 0.0))
@@ -231,9 +220,12 @@ def _ensure_preset_dir():
 
 
 def _safe_name(name: str) -> str:
-    name = (name or "").strip()
-    name = re.sub(r"[^A-Za-z0-9 _.-]", "_", name)
-    return name or "preset"
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Enter a preset name")
+    if (name != name.strip() or name.endswith(".") or PureWindowsPath(name).is_reserved()
+            or re.search(r'[<>:"/\\|?*\x00-\x1f]', name) or name.casefold() == "flux_presets"):
+        raise ValueError("This name cannot be used for a preset file")
+    return name
 
 
 def _preset_path(name: str) -> str:
@@ -247,14 +239,15 @@ def _list_presets():
     for fn in os.listdir(PRESET_DIR):
         if not fn.lower().endswith(".json"):
             continue
-        if fn == "flux_presets.json":
+        if fn.casefold() == "flux_presets.json":
             continue
         path = os.path.join(PRESET_DIR, fn)
         try:
             with open(path, "r", encoding="utf-8") as f:
                 payload = json.load(f)
-        except Exception:
-            payload = {}
+        except (OSError, ValueError):
+            logging.warning("[FluxSettingsPipe] Cannot read preset %s", fn, exc_info=True)
+            continue
         name = os.path.splitext(fn)[0]
         items.append({"name": name, "payload": payload})
     items.sort(key=lambda x: x["name"].lower())
@@ -263,8 +256,24 @@ def _list_presets():
 
 def _save_preset(name: str, payload: dict):
     path = _preset_path(name)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=PRESET_DIR, delete=False) as f:
+            temp_path = f.name
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        os.replace(temp_path, path)
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            os.unlink(temp_path)
+
+
+def _rename_preset(old, new):
+    source, target = _preset_path(old), _preset_path(new)
+    if not os.path.isfile(source):
+        raise FileNotFoundError(old)
+    if os.path.exists(target) and os.path.normcase(source) != os.path.normcase(target):
+        raise FileExistsError(new)
+    os.rename(source, target)
 
 
 def _delete_preset(name: str):
@@ -281,7 +290,10 @@ def _migrate_legacy_file_if_any():
             if isinstance(data, dict):
                 for k, v in data.items():
                     if isinstance(v, dict):
-                        _save_preset(k, v)
+                        # Preserve the filenames generated by the legacy exporter.
+                        legacy_name = re.sub(r"[^A-Za-z0-9 _.-]", "_", k.strip()) or "preset"
+                        if not os.path.exists(_preset_path(legacy_name)):
+                            _save_preset(legacy_name, v)
             os.rename(LEGACY_FILE, LEGACY_FILE + ".migrated.bak")
             print("[FluxSettingsPipe] migrated legacy flux_presets.json -> individual files")
     except Exception as e:
@@ -305,7 +317,23 @@ if PromptServer and web and hasattr(PromptServer, "instance"):
         payload = data.get("payload")
         if not name or not isinstance(payload, dict):
             return web.json_response({"ok": False, "error": "invalid payload"}, status=400)
-        _save_preset(name, payload)
+        try:
+            _save_preset(name, payload)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        return web.json_response({"ok": True})
+
+    @routes.post("/extensions/flux-suite/presets/rename")
+    async def flux_rename_preset(request):
+        data = await request.json()
+        try:
+            _rename_preset(data.get("old"), data.get("new"))
+        except FileNotFoundError:
+            return web.json_response({"ok": False, "error": "Source preset is missing"}, status=404)
+        except FileExistsError:
+            return web.json_response({"ok": False, "error": "A preset with that name already exists"}, status=409)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
         return web.json_response({"ok": True})
 
     @routes.post("/extensions/flux-suite/presets/delete")
@@ -314,5 +342,8 @@ if PromptServer and web and hasattr(PromptServer, "instance"):
         name = data.get("name")
         if not name:
             return web.json_response({"ok": False, "error": "missing name"}, status=400)
-        _delete_preset(name)
+        try:
+            _delete_preset(name)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
         return web.json_response({"ok": True})

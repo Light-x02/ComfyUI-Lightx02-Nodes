@@ -1,20 +1,10 @@
 # Developed by Light-x02
 # https://github.com/Light-x02/ComfyUI-Lightx02-Node
-import numpy as np
-from PIL import Image, ImageOps
 import torch
+from torchvision.transforms.v2.functional import rotate
 
-Image.MAX_IMAGE_PIXELS = None
 
 class cropImage:
-
-    def __init__(self):
-        self.crop_top = 0
-        self.crop_bottom = 0
-        self.crop_left = 0
-        self.crop_right = 0
-        self.rotation = 0.0
-
     @classmethod
     def INPUT_TYPES(cls):
         return {
@@ -37,52 +27,29 @@ class cropImage:
     CATEGORY = '💡Lightx02/utilities'
 
     def auto_crop_images(self, crop_top, crop_bottom, crop_left, crop_right, rotation, image=None, mask=None):
-        def tensor2pil(tensor):
-            return Image.fromarray((tensor.squeeze().cpu().numpy() * 255).astype(np.uint8))
+        def crop(batch, is_mask):
+            if batch is None:
+                return None
+            if is_mask and batch.ndim == 2:
+                batch = batch.unsqueeze(0)
+            height, width = batch.shape[1:3]
+            bottom, right = height - crop_bottom, width - crop_right
+            if bottom <= crop_top or right <= crop_left:
+                raise ValueError(f"Crop margins leave an empty result for a {width} x {height} input")
+            cropped = batch[:, crop_top:bottom, crop_left:right]
+            if rotation == 0:
+                return cropped if cropped.shape == batch.shape else cropped.clone()
 
-        def pil2tensor(pil_img):
-            return torch.from_numpy(np.array(pil_img)).float().div(255).unsqueeze(0)
+            if rotation % 90 == 0:
+                return torch.rot90(cropped, -int(rotation / 90), (1, 2))
 
-        ret_images = []
-        ret_masks = []
+            channels = cropped.unsqueeze(1) if is_mask else cropped.movedim(-1, 1)
+            # Low-precision sampling grids lose whole pixels on large images.
+            work = channels.float() if channels.dtype in (torch.float16, torch.bfloat16) else channels
+            rotated = rotate(work, -rotation, expand=True, fill=1).to(channels.dtype)
+            return rotated.squeeze(1) if is_mask else rotated.movedim(1, -1)
 
-        if image is not None:
-            for img_tensor in image:
-                img_tensor = torch.unsqueeze(img_tensor, 0)
-                img = tensor2pil(img_tensor)
-                width, height = img.size
-
-                # Crop avec valeurs en pixels
-                left = crop_left
-                right = width - crop_right
-                top = crop_top
-                bottom = height - crop_bottom
-
-                img = img.crop((left, top, right, bottom))
-                img = img.rotate(-rotation, expand=True, fillcolor=(255, 255, 255))
-
-                ret_images.append(pil2tensor(img))
-
-        if mask is not None:
-            for mask_tensor in mask:
-                mask_tensor = torch.unsqueeze(mask_tensor, 0)
-                mask_img = tensor2pil(mask_tensor)
-                width, height = mask_img.size
-
-                left = crop_left
-                right = width - crop_right
-                top = crop_top
-                bottom = height - crop_bottom
-
-                mask_img = mask_img.crop((left, top, right, bottom))
-                mask_img = mask_img.rotate(-rotation, expand=True, fillcolor=255)
-
-                ret_masks.append(pil2tensor(mask_img))
-
-        return (
-            torch.cat(ret_images, dim=0) if ret_images else None,
-            torch.cat(ret_masks, dim=0) if ret_masks else None
-        )
+        return crop(image, False), crop(mask, True)
 
 
 NODE_CLASS_MAPPINGS = {
