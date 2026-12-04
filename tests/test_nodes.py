@@ -1,7 +1,6 @@
 """Run with the ComfyUI Python environment: python -m unittest discover -s tests."""
 import asyncio
 import copy
-import hashlib
 import importlib
 import json
 import sys
@@ -20,65 +19,25 @@ from comfy.cli_args import args
 args.cpu = True
 nodes = importlib.import_module(PACK.name).NODE_CLASS_MAPPINGS
 flux = importlib.import_module(f"{PACK.name}.Flux_Settings_Pipe")
-lora = importlib.import_module(f"{PACK.name}.Loraloadertotext")
 lmm = importlib.import_module(f"{PACK.name}.LMMExtractPromptsNode")
 
 
 class NodeRegressionTests(unittest.TestCase):
     def test_registration_and_mixed_pipes(self):
-        self.assertEqual(len(nodes), 17)
-        hub = nodes["PipeHub"]()
+        self.assertEqual(len(nodes), 12)
+        self.assertTrue({"PipeHub", "Lightx02PipeUniversal", "Loraloadertotext", "cropImage", "PreviewMask"}.isdisjoint(nodes))
+        self.assertIn("LMMExtractPromptsNode", nodes)
         marker = torch.ones(2)
         for size in (5, 10, 20, 30, 40):
             fixed = nodes[f"Pipe_{size}CH_Any"]()
             self.assertEqual(len(fixed.INPUT_TYPES()["optional"]), size + 1)
             raw = fixed.execute(any1=marker, any2=0, **{f"any{size}": 42})[0]
-            routed = hub.route(raw, in2=False)
+            routed = fixed.execute(raw, any2=False)
             self.assertIs(routed[1], marker)
             self.assertIs(routed[2], False)
-            self.assertIs(fixed.execute(routed[0])[1], marker)
-            if size <= 30:
-                self.assertEqual(routed[size], 42)
-            self.assertEqual(fixed.execute(raw)[size], 42)
-        self.assertEqual(hub.route({"slot30": "legacy"})[30], "legacy")
-
-    def test_pipe_universal_stable_channels(self):
-        universal = nodes["Lightx02PipeUniversal"]
-        schema = universal.GET_SCHEMA()
-        self.assertEqual([slot.id for slot in schema.inputs], ["pipe_in", *(f"in{i}" for i in range(1, 51))])
-        self.assertTrue(all(slot.optional for slot in schema.inputs))
-        self.assertEqual([slot.id for slot in schema.outputs], ["pipe", *(f"out{i}" for i in range(1, 51))])
-        markers = [object() for _ in range(50)]
-        for missing in range(1, 51):
-            wired = {f"in{i}": value for i, value in enumerate(markers, 1) if i != missing}
-            result = universal.execute(**wired).result
-            expected = markers.copy()
-            expected[missing - 1] = None
-            self.assertEqual(result, (expected, *expected))
-            self.assertEqual(universal.execute(result[0], **{f"in{missing}": markers[missing - 1]}).result,
-                             (markers, *markers))
-        fixed = nodes["Pipe_10CH_Any"]().execute(any7=7, any8=8)[0]
-        result = universal.execute(fixed, in7=False, in50=0).result
-        self.assertIs(result[7], False)
-        self.assertEqual(result[8], 8)
-        self.assertEqual(result[50], 0)
-        self.assertEqual(nodes["PipeHub"]().route(result[0])[8], 8)
-
-    def test_crop_and_mask_batches(self):
-        image = torch.rand(2, 1, 8, 3)
-        mask = torch.ones(1, 1, 8)
-        crop = nodes["cropImage"]().auto_crop_images
-        out, m = crop(0, 0, 1, 1, 0, image, mask)
-        self.assertTrue(torch.equal(out, image[:, :, 1:-1]))
-        self.assertEqual(m.shape, (1, 1, 6))
-        self.assertEqual(crop(0, 0, 0, 0, 90, image, mask)[0].shape, (2, 8, 1, 3))
-        preview = nodes["PreviewMask"]()
-        with patch.object(preview, "save_images", side_effect=lambda img, *args: img):
-            for mode in ("none", "image", "mask", "Gray"):
-                out = preview.execute(False, mode, image, mask)
-                self.assertEqual(out.shape[0], 1 if mode == "mask" else 2)
-                if mode == "none":
-                    self.assertTrue(torch.equal(out[..., 3], mask.expand(2, -1, -1)))
+            self.assertEqual(routed[size], 42)
+            self.assertEqual(fixed.execute({"slot2": 7})[2], 7)
+            self.assertIs(fixed.execute([marker])[1], marker)
 
     def test_loader_changes_and_metadata_round_trip(self):
         import folder_paths
@@ -110,7 +69,7 @@ class NodeRegressionTests(unittest.TestCase):
         graph = {
             "1": {"class_type": "ImageMetadataLoader", "inputs": {"image": "input.png"}},
             "2": {"class_type": "Pipe_5CH_Any", "inputs": {"any1": ["1", 0]}},
-            "3": {"class_type": "PipeHub", "inputs": {"pipe_in": ["2", 0]}},
+            "3": {"class_type": "Pipe_10CH_Any", "inputs": {"pipe": ["2", 0]}},
             "4": {"class_type": "Pipe_40CH_Any", "inputs": {"pipe": ["3", 0]}},
             "5": {"class_type": "ImageMetadataSaver", "inputs": {
                 "images": ["4", 1], "subdirectory_name": "day", "filename_prefix": "set/old"}},
@@ -159,15 +118,6 @@ class NodeRegressionTests(unittest.TestCase):
                 flux._save_preset("night", {"bad": object()})
             items = {p["name"]: p["payload"] for p in flux._list_presets()}
             self.assertEqual(items, {"night": {"steps": 17}, "Day": {"steps": 2}})
-
-    def test_lora_hash_changes_with_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp, "model.safetensors")
-            with patch.object(lora.folder_paths, "get_full_path", return_value=str(path)):
-                for value in (b"first", b"second"):
-                    path.write_bytes(value)
-                    actual = lora._get_or_compute_hash(path.name)
-                    self.assertEqual(actual, hashlib.sha256(value).hexdigest()[:10].upper())
 
     def test_untitled_sampler_inputs(self):
         def encoder(idx, value, link):

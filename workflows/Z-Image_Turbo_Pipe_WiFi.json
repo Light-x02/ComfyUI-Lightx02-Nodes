@@ -533,7 +533,7 @@
     },
     {
       "id": 31,
-      "type": "PipeHub",
+      "type": "Lightx02PipeUniversal",
       "pos": [
         1740,
         555
@@ -545,7 +545,7 @@
       "flags": {},
       "order": 31,
       "mode": 0,
-      "title": "Pipe Hub · réception",
+      "title": "Pipe Universal · réception",
       "inputs": [
         {
           "name": "pipe_in",
@@ -586,7 +586,7 @@
         }
       ],
       "properties": {
-        "Node name for S&R": "PipeHub"
+        "Node name for S&R": "Lightx02PipeUniversal"
       },
       "widgets_values": []
     },
@@ -1834,7 +1834,7 @@
           },
           {
             "id": 102,
-            "type": "PipeHub",
+            "type": "Lightx02PipeUniversal",
             "pos": [
               300,
               200
@@ -1846,7 +1846,7 @@
             "flags": {},
             "order": 102,
             "mode": 0,
-            "title": "Pipe Hub",
+            "title": "Pipe Universal",
             "inputs": [
               {
                 "name": "pipe_in",
@@ -1887,7 +1887,7 @@
               }
             ],
             "properties": {
-              "Node name for S&R": "PipeHub"
+              "Node name for S&R": "Lightx02PipeUniversal"
             },
             "widgets_values": []
           }
@@ -2043,7 +2043,7 @@
           },
           {
             "id": 112,
-            "type": "PipeHub",
+            "type": "Lightx02PipeUniversal",
             "pos": [
               300,
               200
@@ -2055,7 +2055,7 @@
             "flags": {},
             "order": 112,
             "mode": 0,
-            "title": "Pipe Hub",
+            "title": "Pipe Universal",
             "inputs": [
               {
                 "name": "pipe_in",
@@ -2096,7 +2096,7 @@
               }
             ],
             "properties": {
-              "Node name for S&R": "PipeHub"
+              "Node name for S&R": "Lightx02PipeUniversal"
             },
             "widgets_values": []
           }

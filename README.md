@@ -39,6 +39,21 @@ This repository brings together several custom nodes developed to make ComfyUI m
 
 ---
 
+## Nodes now provided by Image Studio
+
+Install [ComfyUI-Lightx02-Image-Studio](https://github.com/Light-x02/ComfyUI-Lightx02-Image-Studio) to open existing workflows that use these nodes. Their identifiers stay the same, so the existing connections work with the new provider.
+
+| Node | Workflow ID |
+| --- | --- |
+| Pipe Universal (100 channels) | `Lightx02PipeUniversal` |
+| 📄 LoRA Loader → Selected LoRAs (Text) | `Loraloadertotext` |
+| ✂️ Crop Image | `cropImage` |
+| 🎭 Preview Mask | `PreviewMask` |
+
+If your Image Studio installation does not yet include all four nodes, use the [last revision of this pack that includes them](https://github.com/Light-x02/ComfyUI-Lightx02-Nodes/tree/9847d2fa2a299ca42f6a9d9b6fcc1161c2f16c67) until you can update Image Studio.
+
+This pack continues to provide the 5, 10, 20, 30 and 40-channel Pipes and LMM Extract Prompts.
+
 ## Compatibility
 Compatible with the extension [ComfyUI-ImageMetadataExtension](https://github.com/edelvarden/ComfyUI-ImageMetadataExtension). This integration ensures metadata compatibility with **Civitai**, allowing details such as sampler, steps, guidance, prompt, and seed to be correctly captured and displayed on the Civitai platform.
 
@@ -48,6 +63,14 @@ Compatible with the extension [ComfyUI-ImageMetadataExtension](https://github.co
 <summary>CHANGELOG</summary>
 
 #### Changelog
+
+##### Unreleased
+
+**Moved to ComfyUI-Lightx02-Image-Studio**
+
+- Pipe Universal, LoRA Loader → Selected LoRAs (Text), Crop Image and Preview Mask are now provided by ComfyUI-Lightx02-Image-Studio. All four keep their existing workflow IDs.
+- Pipe Hub has been removed. The bundled Z-Image Turbo workflow now uses Pipe Universal from Image Studio.
+- The five fixed-size Pipes remain in this pack. They keep their socket labels and colors when used alone or alongside Image Studio.
 
 ##### 1.3.0 · December 3, 2026
 
@@ -399,51 +422,6 @@ Issues/PRs welcome:
 ---
 
 <details>
-<summary>✂️ Crop Image</summary>
-
-### Crop Image
-
-`CropImage` is a **ComfyUI** node to crop an image (and optionally its mask) using **pixel values**.
-
-#### Features
-- Crop from all 4 sides: `crop_top`, `crop_bottom`, `crop_left`, `crop_right`  
-- Values are given directly in **pixels**  
-- Supports images and masks  
-- Clockwise **rotation** preserves the image and mask dtype and device, with white fill (1 for normalized masks)
-- No automatic resizing → output keeps the exact cropped size  
-
-#### Parameters
-- **crop_top**: pixels to crop from the top  
-- **crop_bottom**: pixels to crop from the bottom  
-- **crop_left**: pixels to crop from the left  
-- **crop_right**: pixels to crop from the right  
-- **rotation**: rotation angle in degrees (clockwise), with expansion and white fill
-
-#### Returns
-- **image**: the cropped (and rotated) image  
-- **mask**: the cropped mask (if provided)
-
-#### Example usage
-Crop an image of 2600×1104 to keep only the area `x=1352, y=136, width=1248, height=832`:  
-- `crop_left = 1352`  
-- `crop_right = 0`  
-- `crop_top = 136`  
-- `crop_bottom = 136`  
-
-Output will be **1248×832**.
-
----
-
-✦ Category: `lightx02`  
-✦ Display name in ComfyUI: **Crop Image**
-
-![Node preview](assets/CropImage.png)
-
-</details>
-
----
-
-<details>
 <summary>🔗 Pipe 5–40 CH Any</summary>
 
 ### 🔗 Pipe 5–40 CH Any
@@ -484,57 +462,13 @@ They are also **compatible with Subgraphs**, making them useful for modular work
 - Easier modularity: bundle data once, reuse it anywhere.
 - Subgraph-friendly: pass a single connection in and out of Subgraphs while keeping all signals intact.
 
-</details>
-
----
-
-<details>
-<summary>🔗 Pipe Universal</summary>
-
-### 🔗 Pipe Universal
-
-#### How It Works
-
-Start with the `pipe_in` and `pipe` sockets plus four channel inputs and three channel outputs. Connect input 4 to reveal output 4 and a spare input 5. The node grows this way up to 50 channels.
-
-An incoming pipe supplies values for its numbered channels. A cable plugged directly into input 7 overrides channel 7. Unplug it to use the incoming value again. Channel 8 and its connections stay in place throughout.
-
-</details>
-
----
-
-<details>
-<summary>🔗 Pipe Hub</summary>
-
-# 🔗 Pipe Hub
-
-Video: ![🔗 Pipe Hub](assets/040025.mp4)
-![🔗 Pipe Hub](assets/041034.png)
-
-## 🧩 Description
-
-The **🔗 Pipe Hub** is a universal node designed to **carry and merge any type of data** within ComfyUI.\
-It acts as an **intelligent multiplexer**, capable of linking multiple data streams — `IMAGE`, `MASK`, `LATENT`, `VAE`, `MODEL`, etc. — inside a single, unified “pipe.”\
-It helps to **keep workflows clean and readable**, avoiding messy wires crossing the workspace by grouping everything into a single organized flow.
-
-Both **inputs and outputs** of the Pipe Hub accept any connection type (`AnyType("*")`).\
-This allows you to freely connect heterogeneous nodes without worrying about data types.
-
----
-
-#### Channels and the Fix Button
-
-`pipe_in` receives the upstream bundle and `pipe` forwards it. Pipe Hub exposes up to 30 numbered input/output pairs. Disconnecting a middle input leaves its channel available and keeps later connections on their original numbers. Only unused trailing pairs are removed.
-
-Names and socket colors refresh automatically when you rewire a Pipe. Use **Fix** to refresh the labels and layout manually.
-
 #### Wireless Pipes and Subgraphs
 
 Use a KJNodes **Set** to name a pipe and a **Get** to receive it in the same graph or inside a subgraph. You can also pass a pipe through a subgraph input and use Set/Get entirely inside that subgraph. To send a pipe back to the parent graph, expose a subgraph output of type `pipe`.
 
-The Z-Image Turbo example requires KJNodes, the Z-Image Turbo model, Qwen3 4B and a compatible VAE. Select your installed files in the three loaders before running it.
+The Z-Image Turbo example uses Pipe Universal from Image Studio and requires KJNodes, the Z-Image Turbo model, Qwen3 4B and a compatible VAE. Select your installed files in the three loaders before running it.
 
-[Example workflow](workflows/Z-Image_Turbo_Pipe_WiFi.json) · [Pipe Hub guide](Docs/pipe_hub.md) · [ComfyUI-KJNodes](https://github.com/kijai/ComfyUI-KJNodes)
+[Example workflow](workflows/Z-Image_Turbo_Pipe_WiFi.json) · [ComfyUI-KJNodes](https://github.com/kijai/ComfyUI-KJNodes)
 
 </details>
 
@@ -579,7 +513,6 @@ ComfyUI node that interfaces with **Local Media Manager** by **Firetheft** to ex
 
 If you already installed the **standalone** versions of these nodes from my other repositories, **please uninstall those standalones** to prevent duplicate registration and conflicts:
 
-- **✂️ Crop Image** — standalone repo: https://github.com/Light-x02/ComfyUI_Crop_Image_By_Lightx02
 - **📝 ComfyUI Image Metadata Nodes** — standalone repo: https://github.com/Light-x02/ComfyUI-Image-Metadata-Nodes
 
 **How to remove duplicates**

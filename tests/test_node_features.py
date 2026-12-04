@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image, ImageOps, PngImagePlugin
 import torch
 
-from test_nodes import PACK, flux, lmm, lora, nodes
+from test_nodes import PACK, flux, lmm, nodes
 import folder_paths
 
 
@@ -60,27 +60,6 @@ class NodeFeatureTests(unittest.TestCase):
             self.assertEqual(meta["transparency"], "[10, 20, 30]")
             self.assertFalse(mask.any())
 
-    def test_rotation_precision_direction_device_and_mask(self):
-        crop = nodes["cropImage"]().auto_crop_images
-        devices = ["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]
-        for device in devices:
-            for dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
-                values = torch.arange(24, device=device, dtype=dtype).reshape(1, 4, 6) / 47
-                rgb = values.unsqueeze(-1).expand(-1, -1, -1, 3)
-                for angle in (-90, 90, 180, 23, -37):
-                    with self.subTest(device=device, dtype=dtype, angle=angle):
-                        image, mask = crop(0, 0, 0, 0, angle, rgb, values)
-                        self.assertEqual((image.device, mask.device), (values.device, values.device))
-                        self.assertEqual((image.dtype, mask.dtype), (dtype, dtype))
-                        self.assertTrue(torch.equal(image, mask.unsqueeze(-1).expand_as(image)))
-                        if angle % 90 == 0:
-                            self.assertTrue(torch.equal(mask, torch.rot90(values, -int(angle / 90), (1, 2))))
-                        else:
-                            ids = np.arange(24, dtype=np.uint8).reshape(4, 6)
-                            ref = np.array(Image.fromarray(ids).rotate(-angle, expand=True, fillcolor=24))
-                            palette = torch.cat((values.flatten(), values.new_ones(1)))
-                            expected = palette[torch.tensor(ref, device=device, dtype=torch.long)]
-                            self.assertTrue(torch.equal(mask[0], expected))
 
     def test_prompt_metadata_and_both_workflow_link_formats(self):
         workflow = {"nodes": [
@@ -100,18 +79,9 @@ class NodeFeatureTests(unittest.TestCase):
                  ("unknown metadata", [], json.dumps({"prompt": "seaside"}), {"workflow": "broken", "prompt": "lighthouse"})]
         self.assertEqual(nodes["LMMExtractPromptsNode"]().extract(json.dumps(items)), ("seaside lighthouse", "", ""))
 
-    def test_invalid_lora_does_not_hide_valid_selections(self):
-        entries = {"lora_" + str(i): {"on": True, "lora": name, "strength": strength}
-                   for i, (name, strength) in enumerate([("one", "0.75"), ("bad", "unknown"), ("last", -0.5)])}
-        prompt = {"1": {"class_type": "Power Lora Loader (rgthree)", "inputs": entries},
-                  "2": {"inputs": {"model": ["1", 0]}}}
-        with patch.object(lora, "_get_or_compute_hash", return_value="HASH"), self.assertLogs(level="WARNING") as logs:
-            out = nodes["Loraloadertotext"]().extract(None, "2", prompt)
-        self.assertEqual(out, ("one: HASH:0.75,\nlast: HASH:-0.5,",))
-        self.assertIn("bad", logs.output[0])
 
     def test_registered_schemas(self):
-        any_type = nodes["PipeHub"].RETURN_TYPES[1]
+        any_type = nodes["Pipe_5CH_Any"].RETURN_TYPES[1]
         self.assertTrue(any_type == "IMAGE")
         self.assertFalse(any_type != "MASK")
         for name, cls in nodes.items():
@@ -143,31 +113,8 @@ class NodeFeatureTests(unittest.TestCase):
             self.assertTrue(torch.equal(a, unpacked[6].generate_noise(latent)))
         self.assertEqual(nodes["FluxPipeUnpack"]().unpack({})[1]["samples"].shape, (1, 4, 64, 64))
 
-    def test_preview_colors_transparency_padding_and_rotation(self):
-        rgb = torch.zeros(2, 5, 6, 3)
-        mask = torch.tensor([[255, 0]], dtype=torch.uint8)
-        preview = nodes["PreviewMask"]()
-        colors = {"Black": [0, 0, 0], "White": [1, 1, 1], "Gray": [0.5]*3,
-                  "Red": [1, 0, 0], "Green": [0, 1, 0], "Blue": [0, 0, 1]}
-        with patch.object(preview, "save_images", side_effect=lambda image, *args: image):
-            for mode, color in colors.items():
-                for invert in (True, False):
-                    out = preview.execute(invert, mode, rgb, mask)
-                    self.assertEqual(out[1, 0, int(not invert)].tolist(), color)
-            self.assertEqual(preview.execute(False, "mask", rgb, mask).shape, (1, 5, 6, 3))
-            self.assertEqual(preview.execute(False, "none", rgb, mask)[1, 0, 0, 3], 1)
-            self.assertTrue(torch.equal(preview.execute(False, "image", rgb, mask), rgb))
-        crop = nodes["cropImage"]().auto_crop_images
-        for angle in (-90, 90, 180):
-            frame = rgb.clone()
-            frame[:, 1, 2] = 1
-            image, alpha = crop(0, 0, 0, 0, angle, frame, frame[0, :, :, 0])
-            self.assertTrue(torch.equal(image[0, :, :, 0], alpha[0]))
-        self.assertEqual(crop(0, 0, 0, 0, 0), (None, None))
-        with self.assertRaises(ValueError):
-            crop(5, 0, 0, 0, 0, rgb)
 
-    def test_prompt_formats_files_gallery_and_rgthree(self):
+    def test_lmm_extracts_prompts_from_files_and_metadata(self):
         params = "forêt <lora:wood:0.6>\nNegative prompt: bruit\nSteps: 12"
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, "forest.png")
@@ -179,19 +126,6 @@ class NodeFeatureTests(unittest.TestCase):
             self.assertEqual((pos, neg), ("forêt forêt", "bruit bruit"))
             self.assertEqual(json.loads(info), ["<lora:wood:0.6>\nSteps: 12"] * 2)
             self.assertEqual(lmm.extract_prompts_from_metadata({"workflow": '{"positive":"cat","negative":"dust"}'}), ("cat","dust"))
-            gallery = Path(tmp, "gallery")
-            gallery.mkdir()
-            (gallery / lora.METADATA_FILENAME).write_text('{"wood":{"hash":"adef0123456789"}}')
-            cfg = {"on": True, "lora": "wood.safetensors", "strength": 0.65}
-            rg = {"class_type": "Power Lora Loader (rgthree)", "inputs": {"lora_1": cfg}}
-            gal = {"class_type": "LocalLoraGallery", "inputs": {"selection_data": json.dumps([cfg, dict(cfg,on=False)])}}
-            with patch.object(lora.folder_paths, "get_full_path", return_value=None), \
-                    patch.object(lora.folder_paths, "get_filename_list", return_value=[]), \
-                    patch.object(lora.folder_paths, "get_folder_paths", return_value=[tmp]):
-                for loader in (rg, gal):
-                    prompt = {"1": loader, "2": {"inputs":{"model":["1",0]}}, "3": {"inputs":{"model":["2",0]}}}
-                    self.assertEqual(nodes["Loraloadertotext"]().extract(None,"3",prompt), ("wood: ADEF012345:0.65,",))
-            self.assertNotEqual(lora.Loraloadertotext.IS_CHANGED(), lora.Loraloadertotext.IS_CHANGED())
 
     def test_animated_image_batch_and_filename_tokens(self):
         with tempfile.TemporaryDirectory() as tmp:

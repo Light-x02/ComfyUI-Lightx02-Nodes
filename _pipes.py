@@ -12,14 +12,6 @@ def pipe_value(pipe, index):
     return None
 
 
-def route_channels(pipe, inputs, count):
-    values = []
-    for i in range(1, count + 1):
-        value = inputs.get(f"in{i}")
-        values.append(pipe_value(pipe, i) if value is None else value)
-    return (values, *values)
-
-
 class FixedPipe:
     FUNCTION = "execute"
     CATEGORY = "💡Lightx02/Pipes"
